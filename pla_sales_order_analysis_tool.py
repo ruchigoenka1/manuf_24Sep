@@ -385,7 +385,7 @@ if uploaded_file is not None:
         st.subheader("Daily Pending Order Aging Over Time")
         st.markdown("Tracks total open pending quantity on every calendar date, color-coded by how many days each order has been waiting since its PO / Order Date.")
 
-        col_w1, col_w2, col_w3 = st.columns([1.2, 1.4, 1.4])
+        col_w1, col_w2, col_w3, col_w4 = st.columns([1.1, 1.3, 1.3, 1.3])
         with col_w1:
             window_mode = st.radio(
                 "Aging Window Mode",
@@ -397,7 +397,7 @@ if uploaded_file is not None:
         with col_w2:
             if window_mode == "Fixed Interval":
                 pending_window = st.number_input(
-                    "Pending Aging Window (Days per Color Bucket)",
+                    "Pending Aging Window (Days)",
                     min_value=1,
                     max_value=90,
                     value=6,
@@ -408,7 +408,7 @@ if uploaded_file is not None:
                 window_title_tag = f"{int(pending_window)}-Day Windows"
             else:
                 custom_input = st.text_input(
-                    "Custom Window Breakpoints (comma-separated days)",
+                    "Custom Breakpoints (comma-separated)",
                     value="0,6,10,12,15",
                     help="E.g., 0,6,10,12,15 creates buckets: 0-6 Days, 7-10 Days, 11-12 Days, 13-15 Days, and > 15 Days."
                 )
@@ -422,7 +422,21 @@ if uploaded_file is not None:
                     window_title_tag = f"Custom Windows ({','.join(map(str, custom_breaks))})"
 
         with col_w3:
-            aging_sku_options = ["All SKUs"] + sorted(filtered_orders["Item Name"].unique().tolist())
+            aging_customer_options = ["All Customers"] + sorted(filtered_orders["Party Name"].unique().tolist())
+            selected_aging_customer = st.selectbox(
+                "Filter Aging Chart by Customer",
+                aging_customer_options,
+                key="aging_customer_selector"
+            )
+
+        with col_w4:
+            aging_sku_options = ["All SKUs"] + sorted(
+                (
+                    filtered_orders[filtered_orders["Party Name"] == selected_aging_customer]
+                    if selected_aging_customer != "All Customers"
+                    else filtered_orders
+                )["Item Name"].unique().tolist()
+            )
             selected_aging_sku = st.selectbox(
                 "Filter Aging Chart by SKU",
                 aging_sku_options,
@@ -431,12 +445,14 @@ if uploaded_file is not None:
 
         aging_orders_subset = filtered_orders.copy()
         aging_dispatches_subset = filtered_dispatches.copy()
+        if selected_aging_customer != "All Customers":
+            aging_orders_subset = aging_orders_subset[aging_orders_subset["Party Name"] == selected_aging_customer]
         if selected_aging_sku != "All SKUs":
             aging_orders_subset = aging_orders_subset[aging_orders_subset["Item Name"] == selected_aging_sku]
-            if not aging_dispatches_subset.empty:
-                aging_dispatches_subset = aging_dispatches_subset[
-                    aging_dispatches_subset["Line_ID"].isin(aging_orders_subset["Line_ID"].unique())
-                ]
+        if not aging_dispatches_subset.empty:
+            aging_dispatches_subset = aging_dispatches_subset[
+                aging_dispatches_subset["Line_ID"].isin(aging_orders_subset["Line_ID"].unique())
+            ]
 
         df_aging, active_buckets = compute_daily_pending_aging(
             aging_orders_subset,
@@ -471,10 +487,15 @@ if uploaded_file is not None:
                     hovertemplate=f"<b>Date:</b> %{{x}}<br><b>Age Bucket:</b> {bucket}<br><b>Pending Qty:</b> %{{y:,.0f}}<extra></extra>"
                 ))
 
-            sku_label = f" — {selected_aging_sku}" if selected_aging_sku != "All SKUs" else ""
+            filter_tags = []
+            if selected_aging_customer != "All Customers":
+                filter_tags.append(selected_aging_customer)
+            if selected_aging_sku != "All SKUs":
+                filter_tags.append(selected_aging_sku)
+            filter_suffix = f" — {' | '.join(filter_tags)}" if filter_tags else ""
             fig_aging.update_layout(
                 barmode="stack",
-                title=f"Daily Open Pending Quantity by Order Age ({window_title_tag}){sku_label}",
+                title=f"Daily Open Pending Quantity by Order Age ({window_title_tag}){filter_suffix}",
                 xaxis_title="Calendar Date",
                 yaxis_title="Open Pending Quantity (Units)",
                 xaxis=dict(type="category")

@@ -86,6 +86,7 @@ def parse_sales_order_book(uploaded_file):
             overdue_days = int(overdue_match.group(1)) if overdue_match else 0
 
             current_order = {
+                "Line_ID": len(records) + 1,
                 "Order Date": order_date,
                 "PO / Order Ref": col1,
                 "SO Number": "",
@@ -142,6 +143,7 @@ def parse_sales_order_book(uploaded_file):
         account_tag = "PLA" if "pla " in party_lower or party_lower.startswith("pla") else ("PA" if "pa " in party_lower or party_lower.startswith("pa") else "Standard")
 
         order_rows.append({
+            "Line_ID": r["Line_ID"],
             "Order Date": r["Order Date"],
             "SO Number": r["SO Number"] if r["SO Number"] else r["PO / Order Ref"],
             "PO / Order Ref": r["PO / Order Ref"],
@@ -168,6 +170,7 @@ def parse_sales_order_book(uploaded_file):
             cum_qty += d["qty"]
             tranche_days = (d["date"] - r["Order Date"]).days if pd.notna(d["date"]) and pd.notna(r["Order Date"]) else np.nan
             dispatch_rows.append({
+                "Line_ID": r["Line_ID"],
                 "SO Number": r["SO Number"] if r["SO Number"] else r["PO / Order Ref"],
                 "PO / Order Ref": r["PO / Order Ref"],
                 "Party Name": r["Party Name"],
@@ -188,10 +191,86 @@ def parse_sales_order_book(uploaded_file):
     return pd.DataFrame(order_rows), pd.DataFrame(dispatch_rows)
 
 # ------------------------------------------------
+# Daily Pending Order Aging Calculator
+# ------------------------------------------------
+def compute_daily_pending_aging(df_orders, df_dispatches, window_size):
+    valid_orders = df_orders.dropna(subset=["Order Date"]).copy()
+    if valid_orders.empty:
+        return pd.DataFrame(), []
+
+    start_date = valid_orders["Order Date"].min()
+    # Infer report snapshot date from Due Date + Report Overdue Days, or max available date
+    inferred_as_of = (valid_orders["Due Date"] + pd.to_timedelta(valid_orders["Report Overdue Days"], unit="D")).max()
+    candidate_ends = [valid_orders["Order Date"].max(), valid_orders["Due Date"].max(), inferred_as_of]
+    if not df_dispatches.empty:
+        candidate_ends.append(df_dispatches["Dispatch Date"].max())
+    end_date = max([d for d in candidate_ends if pd.notna(d)])
+
+    all_dates = pd.date_range(start=start_date, end=end_date, freq="D")
+
+    # Pre-group dispatches by Line_ID for fast lookup
+    disp_by_line = {}
+    if not df_dispatches.empty:
+        for line_id, grp in df_dispatches.groupby("Line_ID"):
+            disp_by_line[line_id] = list(zip(grp["Dispatch Date"].values, grp["Dispatched Qty"].values))
+
+    # Build dynamic age buckets based on user's window_size (e.g., 7 -> 0-7, 8-14, 15-21, ...)
+    max_possible_age = max(0, (end_date - start_date).days)
+    num_buckets = (max_possible_age // window_size) + 1
+    bucket_labels = []
+    for b in range(num_buckets):
+        low = 0 if b == 0 else b * window_size + 1
+        high = (b + 1) * window_size
+        bucket_labels.append(f"{low}-{high} Days")
+
+    def get_bucket_label(age_days):
+        if age_days <= window_size:
+            b_idx = 0
+        else:
+            b_idx = (age_days - 1) // window_size
+        b_idx = min(b_idx, len(bucket_labels) - 1)
+        return bucket_labels[b_idx]
+
+    daily_records = []
+    for current_day in all_dates:
+        bucket_totals = {lbl: 0.0 for lbl in bucket_labels}
+        for _, row in valid_orders.iterrows():
+            o_date = row["Order Date"]
+            if o_date <= current_day:
+                line_id = row["Line_ID"]
+                dispatched_so_far = 0.0
+                if line_id in disp_by_line:
+                    for d_date, d_qty in disp_by_line[line_id]:
+                        if pd.Timestamp(d_date) <= current_day:
+                            dispatched_so_far += d_qty
+                pending_on_day = max(0.0, row["Ordered Qty"] - dispatched_so_far)
+                if pending_on_day > 0:
+                    age_days = (current_day - o_date).days
+                    lbl = get_bucket_label(age_days)
+                    bucket_totals[lbl] += pending_on_day
+
+        for lbl in bucket_labels:
+            daily_records.append({
+                "Date": current_day,
+                "Date_Str": current_day.strftime("%Y-%m-%d"),
+                "Pending Window": lbl,
+                "Pending Qty": bucket_totals[lbl]
+            })
+
+    df_aging = pd.DataFrame(daily_records)
+    # Keep only buckets that have > 0 pending units at least once so the legend stays clean
+    active_buckets = [
+        lbl for lbl in bucket_labels
+        if df_aging[df_aging["Pending Window"] == lbl]["Pending Qty"].sum() > 0
+    ]
+    df_aging = df_aging[df_aging["Pending Window"].isin(active_buckets)]
+    return df_aging, active_buckets
+
+# ------------------------------------------------
 # Main UI
 # ------------------------------------------------
 st.title("📦 Sales Order Book & Delivery Lead Time Diagnostics")
-st.write("Upload a Tally Sales Order Outstanding / Order Book export to track Party Accounts (PAs / PLAs), SKU-wise order books, due date schedules, and delivery durations.")
+st.write("Upload a Tally Sales Order Outstanding / Order Book export to track Party Accounts (PAs / PLAs), SKU-wise order books, payment due schedules, pending order aging, and delivery durations.")
 
 uploaded_file = st.file_uploader("Upload Sales Order Book (Excel or CSV)", type=["xlsx", "xls", "csv"])
 
@@ -209,7 +288,7 @@ if uploaded_file is not None:
         st.sidebar.header("Filter Order Book")
         
         parties = ["All Parties"] + sorted(df_orders["Party Name"].unique().tolist())
-        selected_party = st.sidebar.selectbox("Party Name (PA / PLA)", parties)
+        selected_party = st.sidebar.selectbox("Party Name (Customer / PA / PLA)", parties)
 
         statuses = ["All Statuses"] + sorted(df_orders["Status"].unique().tolist())
         selected_status = st.sidebar.selectbox("Fulfillment Status", statuses)
@@ -228,13 +307,8 @@ if uploaded_file is not None:
 
         filtered_dispatches = df_dispatches.copy()
         if not filtered_dispatches.empty:
-            if selected_party != "All Parties":
-                filtered_dispatches = filtered_dispatches[filtered_dispatches["Party Name"] == selected_party]
-            if selected_item != "All Items":
-                filtered_dispatches = filtered_dispatches[filtered_dispatches["Item Name"] == selected_item]
-            if selected_status != "All Statuses":
-                valid_sos = filtered_orders["SO Number"].unique()
-                filtered_dispatches = filtered_dispatches[filtered_dispatches["SO Number"].isin(valid_sos)]
+            valid_line_ids = filtered_orders["Line_ID"].unique()
+            filtered_dispatches = filtered_dispatches[filtered_dispatches["Line_ID"].isin(valid_line_ids)]
 
         # ------------------------------------------------
         # Top-Level KPIs
@@ -266,6 +340,75 @@ if uploaded_file is not None:
         s2.metric("Partially Delivered Orders", partial_count)
         s3.metric("Unfulfilled (0% Dispatched)", unfulfilled_count)
         s4.metric("Distinct SKUs in Book", filtered_orders["Item Name"].nunique())
+
+        st.divider()
+
+        # ------------------------------------------------
+        # Section: Daily Pending Order Aging Over Time
+        # ------------------------------------------------
+        st.subheader("Daily Pending Order Aging Over Time")
+        st.markdown("Tracks total open pending quantity on every calendar date, color-coded by how many days each order has been waiting since its PO / Order Date.")
+
+        col_w1, col_w2 = st.columns([1, 2])
+        with col_w1:
+            pending_window = st.number_input(
+                "Pending Aging Window (Days per Color Bucket)",
+                min_value=1,
+                max_value=90,
+                value=7,
+                step=1,
+                help="E.g., 7 groups open orders into 0-7 Days, 8-14 Days, 15-21 Days, etc."
+            )
+
+        df_aging, active_buckets = compute_daily_pending_aging(filtered_orders, filtered_dispatches, int(pending_window))
+
+        if not df_aging.empty and active_buckets:
+            # Color gradient from green (fresh) -> yellow/amber -> orange -> red/crimson (heavily aged)
+            aging_colors = [
+                "#00cc96",  # Bucket 1 (e.g., 0-7 Days) - Fresh Green
+                "#3399ff",  # Bucket 2 (e.g., 8-14 Days) - Blue
+                "#ffd166",  # Bucket 3 (e.g., 15-21 Days) - Yellow
+                "#ff9f1c",  # Bucket 4 (e.g., 22-28 Days) - Orange
+                "#ff595e",  # Bucket 5 (e.g., 29-35 Days) - Coral Red
+                "#d90429",  # Bucket 6 (e.g., 36-42 Days) - Deep Red
+                "#9b5de5",  # Bucket 7+ - Purple
+                "#f15bb5"   # Bucket 8+ - Magenta
+            ]
+
+            fig_aging = go.Figure()
+            for idx_b, bucket in enumerate(active_buckets):
+                sub_b = df_aging[df_aging["Pending Window"] == bucket]
+                color_b = aging_colors[idx_b % len(aging_colors)]
+                fig_aging.add_trace(go.Bar(
+                    x=sub_b["Date_Str"],
+                    y=sub_b["Pending Qty"],
+                    name=bucket,
+                    marker_color=color_b,
+                    hovertemplate=f"<b>Date:</b> %{{x}}<br><b>Age Bucket:</b> {bucket}<br><b>Pending Qty:</b> %{{y:,.0f}}<extra></extra>"
+                ))
+
+            fig_aging.update_layout(
+                barmode="stack",
+                title=f"Daily Open Pending Quantity by Order Age ({int(pending_window)}-Day Windows)",
+                xaxis_title="Calendar Date",
+                yaxis_title="Open Pending Quantity (Units)",
+                xaxis=dict(type="category")
+            )
+            fig_aging = style_plotly_fig(fig_aging, height=620)
+            st.plotly_chart(fig_aging, use_container_width=True)
+
+            with st.expander("View Daily Pending Aging Breakdown Table"):
+                pivot_aging = (
+                    df_aging.pivot(index="Date_Str", columns="Pending Window", values="Pending Qty")
+                    .reindex(columns=active_buckets)
+                    .fillna(0)
+                    .reset_index()
+                    .rename(columns={"Date_Str": "Date"})
+                )
+                pivot_aging["Total Pending Qty"] = pivot_aging[active_buckets].sum(axis=1)
+                st.dataframe(pivot_aging, use_container_width=True, hide_index=True)
+        else:
+            st.info("No pending order timeline available for the current filter selection.")
 
         st.divider()
 
@@ -329,9 +472,9 @@ if uploaded_file is not None:
         st.divider()
 
         # ------------------------------------------------
-        # Section: Stacked Timeline Charts (PO Date & Due Date by SKU)
+        # Section: Stacked Timeline Charts (PO Date by SKU & Payment Due Date by Customer)
         # ------------------------------------------------
-        st.subheader("Order Volume Timeline by SKU (Stacked Bar Charts)")
+        st.subheader("Order Volume Timeline & Payment Due Schedule (Stacked Bar Charts)")
         
         c_opt1, c_opt2 = st.columns(2)
         with c_opt1:
@@ -343,28 +486,60 @@ if uploaded_file is not None:
             )
         with c_opt2:
             date_axis_choice = st.radio(
-                "Timeline Axis:",
-                ["PO / Order Date (with Due Dates Breakdown)", "Due Date Schedule"],
+                "Timeline View:",
+                ["PO Date (by SKU) & Payment Due Date (by Customer)", "Payment Due Date Schedule Only (by Customer)"],
                 horizontal=True,
                 key="timeline_axis_choice"
             )
 
-        # Consistent color palette for SKUs
-        unique_skus = sorted(filtered_orders["Item Name"].unique().tolist())
         palette = (
             px.colors.qualitative.Plotly
             + px.colors.qualitative.Set2
             + px.colors.qualitative.Pastel
             + px.colors.qualitative.Bold
         )
+        unique_skus = sorted(filtered_orders["Item Name"].unique().tolist())
         sku_color_map = {sku: palette[i % len(palette)] for i, sku in enumerate(unique_skus)}
 
-        if date_axis_choice == "PO / Order Date (with Due Dates Breakdown)":
-            # Stacked bar on PO Date, colored by SKU
+        unique_customers = sorted(filtered_orders["Party Name"].unique().tolist())
+        customer_color_map = {cust: palette[i % len(palette)] for i, cust in enumerate(unique_customers)}
+
+        def build_customer_due_chart(df_source, metric):
+            due_grouped = (
+                df_source.dropna(subset=["Due Date"])
+                .groupby(["Due Date", "Party Name"], as_index=False)[metric]
+                .sum()
+                .sort_values(by="Due Date")
+            )
+            due_grouped["Due_Date_Str"] = due_grouped["Due Date"].dt.strftime("%Y-%m-%d")
+
+            fig_c = go.Figure()
+            for cust in unique_customers:
+                sub = due_grouped[due_grouped["Party Name"] == cust]
+                if not sub.empty:
+                    fig_c.add_trace(go.Bar(
+                        x=sub["Due_Date_Str"],
+                        y=sub[metric],
+                        name=cust,
+                        marker_color=customer_color_map[cust],
+                        hovertemplate=f"<b>Customer:</b> {cust}<br><b>Payment Due Date:</b> %{{x}}<br><b>{metric}:</b> %{{y:,.0f}}<extra></extra>"
+                    ))
+
+            fig_c.update_layout(
+                barmode="stack",
+                title=f"{metric} Due on Each Payment Due Date (Stacked by Customer)",
+                xaxis_title="Payment Due Date",
+                yaxis_title=metric,
+                xaxis=dict(type="category")
+            )
+            return style_plotly_fig(fig_c, height=680)
+
+        if date_axis_choice == "PO Date (by SKU) & Payment Due Date (by Customer)":
             po_grouped = (
                 filtered_orders.dropna(subset=["Order Date"])
                 .groupby(["Order Date", "Item Name"], as_index=False)[qty_metric]
                 .sum()
+                .sort_values(by="Order Date")
             )
             po_grouped["Date_Str"] = po_grouped["Order Date"].dt.strftime("%Y-%m-%d")
 
@@ -390,70 +565,15 @@ if uploaded_file is not None:
             fig_po = style_plotly_fig(fig_po, height=680)
             st.plotly_chart(fig_po, use_container_width=True)
 
-            # Companion view: Due Dates Breakdown for those orders
-            st.markdown(f"**Orders Due by Delivery Due Date ({qty_metric} Stacked by SKU)**")
-            due_grouped = (
-                filtered_orders.dropna(subset=["Due Date"])
-                .groupby(["Due Date", "Item Name"], as_index=False)[qty_metric]
-                .sum()
-            )
-            due_grouped["Due_Date_Str"] = due_grouped["Due Date"].dt.strftime("%Y-%m-%d")
-
-            fig_due = go.Figure()
-            for sku in unique_skus:
-                sub = due_grouped[due_grouped["Item Name"] == sku]
-                if not sub.empty:
-                    fig_due.add_trace(go.Bar(
-                        x=sub["Due_Date_Str"],
-                        y=sub[qty_metric],
-                        name=sku,
-                        marker_color=sku_color_map[sku],
-                        hovertemplate=f"<b>SKU:</b> {sku}<br><b>Due Date:</b> %{{x}}<br><b>{qty_metric}:</b> %{{y:,.0f}}<extra></extra>"
-                    ))
-
-            fig_due.update_layout(
-                barmode="stack",
-                title=f"{qty_metric} Due on Each Party Due Date (Stacked by SKU)",
-                xaxis_title="Party Due Date",
-                yaxis_title=qty_metric,
-                xaxis=dict(type="category")
-            )
-            fig_due = style_plotly_fig(fig_due, height=680)
+            st.markdown(f"**Payment Due Schedule ({qty_metric} Stacked by Customer Name)**")
+            fig_due = build_customer_due_chart(filtered_orders, qty_metric)
             st.plotly_chart(fig_due, use_container_width=True)
 
         else:
-            # Due Date Schedule primary view
-            due_grouped = (
-                filtered_orders.dropna(subset=["Due Date"])
-                .groupby(["Due Date", "Item Name"], as_index=False)[qty_metric]
-                .sum()
-            )
-            due_grouped["Due_Date_Str"] = due_grouped["Due Date"].dt.strftime("%Y-%m-%d")
-
-            fig_due = go.Figure()
-            for sku in unique_skus:
-                sub = due_grouped[due_grouped["Item Name"] == sku]
-                if not sub.empty:
-                    fig_due.add_trace(go.Bar(
-                        x=sub["Due_Date_Str"],
-                        y=sub[qty_metric],
-                        name=sku,
-                        marker_color=sku_color_map[sku],
-                        hovertemplate=f"<b>SKU:</b> {sku}<br><b>Due Date:</b> %{{x}}<br><b>{qty_metric}:</b> %{{y:,.0f}}<extra></extra>"
-                    ))
-
-            fig_due.update_layout(
-                barmode="stack",
-                title=f"{qty_metric} Due on Each Party Due Date (Stacked by SKU)",
-                xaxis_title="Party Due Date",
-                yaxis_title=qty_metric,
-                xaxis=dict(type="category")
-            )
-            fig_due = style_plotly_fig(fig_due, height=680)
+            fig_due = build_customer_due_chart(filtered_orders, qty_metric)
             st.plotly_chart(fig_due, use_container_width=True)
 
-        # PO Date x Due Date Matrix Table
-        with st.expander("View PO Date vs. Due Date Schedule Table by SKU"):
+        with st.expander("View PO Date vs. Payment Due Date Schedule Table"):
             sched_df = filtered_orders[[
                 "Order Date", "Due Date", "PO / Order Ref", "SO Number",
                 "Party Name", "Item Name", "Ordered Qty", "Dispatched Qty", "Pending Qty", "Status"
@@ -513,12 +633,12 @@ if uploaded_file is not None:
             "📋 All Order Lines & Duration",
             "🚚 Partial Consignment Tracker",
             "🧾 Dispatch Tranche Log (Invoices)",
-            "🏢 Party Account (PA / PLA) Summary"
+            "🏢 Customer / Party Account Summary"
         ])
 
         with tab_all:
             st.markdown("Complete view of all extracted Sales Order lines, fulfillment percentages, and delivery durations.")
-            display_orders = filtered_orders.copy()
+            display_orders = filtered_orders.drop(columns=["Line_ID"]).copy()
             for dcol in ["Order Date", "Due Date", "First Dispatch Date", "Latest Dispatch Date"]:
                 display_orders[dcol] = display_orders[dcol].dt.strftime("%Y-%m-%d").fillna("-")
             st.dataframe(display_orders, use_container_width=True, hide_index=True)
@@ -542,7 +662,7 @@ if uploaded_file is not None:
         with tab_tranches:
             st.markdown("Granular breakdown of every GST Sales dispatch tranche against its parent Sales Order.")
             if not filtered_dispatches.empty:
-                disp_show = filtered_dispatches.copy()
+                disp_show = filtered_dispatches.drop(columns=["Line_ID"]).copy()
                 for dcol in ["Order Date", "Due Date", "Dispatch Date"]:
                     disp_show[dcol] = disp_show[dcol].dt.strftime("%Y-%m-%d").fillna("-")
                 st.dataframe(disp_show, use_container_width=True, hide_index=True)
@@ -550,7 +670,7 @@ if uploaded_file is not None:
                 st.info("No dispatch tranches available for the selected filters.")
 
         with tab_parties:
-            st.markdown("Aggregated performance across Party Accounts (including PLA Electro Appliances Pvt. Ltd. and all PAs).")
+            st.markdown("Aggregated performance across Customer Accounts (including PLA Electro Appliances Pvt. Ltd. and all customers).")
             party_summary = filtered_orders.groupby("Party Name", as_index=False).agg(
                 Total_Orders=("SO Number", "count"),
                 Total_Ordered_Qty=("Ordered Qty", "sum"),
@@ -577,9 +697,11 @@ if uploaded_file is not None:
         out_buffer = io.BytesIO()
         with pd.ExcelWriter(out_buffer, engine="openpyxl") as writer:
             sku_summary.to_excel(writer, index=False, sheet_name="Order_Book_by_SKU")
-            df_orders.to_excel(writer, index=False, sheet_name="Order_Level_Summary")
+            df_orders.drop(columns=["Line_ID"]).to_excel(writer, index=False, sheet_name="Order_Level_Summary")
             if not df_dispatches.empty:
-                df_dispatches.to_excel(writer, index=False, sheet_name="Dispatch_Tranches")
+                df_dispatches.drop(columns=["Line_ID"]).to_excel(writer, index=False, sheet_name="Dispatch_Tranches")
+            if not df_aging.empty and active_buckets:
+                pivot_aging.to_excel(writer, index=False, sheet_name="Daily_Pending_Aging")
 
         st.download_button(
             label="📥 Download Parsed Order & Lead Time Report (.xlsx)",

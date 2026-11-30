@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+import plotly.express as px
 import io
 import re
 
@@ -24,7 +25,7 @@ def style_plotly_fig(fig):
             xanchor="right",
             x=1
         ),
-        margin=dict(l=20, r=20, t=40, b=20)
+        margin=dict(l=20, r=20, t=50, b=20)
     )
     fig.update_xaxes(showline=True, linewidth=1, linecolor='gray', gridcolor='#2b2b2b')
     fig.update_yaxes(showline=True, linewidth=1, linecolor='gray', gridcolor='#2b2b2b', rangemode="tozero")
@@ -56,7 +57,7 @@ def parse_sales_order_book(uploaded_file):
 
     for idx in range(header_idx + 1, len(raw_df)):
         row = raw_df.iloc[idx]
-        col0 = row[0]  # Date
+        col0 = row[0]  # Date (PO / Order Date)
         col1 = str(row[1]).strip() if pd.notna(row[1]) else ""  # Order Number / Voucher Type
         col2 = row[2]  # Dispatch Date
         col3 = str(row[3]).strip() if pd.notna(row[3]) else ""  # Party's Name / Voucher Ref
@@ -135,7 +136,6 @@ def parse_sales_order_book(uploaded_file):
             status = "Unfulfilled (Pending)"
             days_to_complete = np.nan
 
-        # Check PA / PLA or Party Flag
         party_lower = r["Party Name"].lower()
         account_tag = "PLA" if "pla " in party_lower or party_lower.startswith("pla") else ("PA" if "pa " in party_lower or party_lower.startswith("pa") else "Standard")
 
@@ -189,7 +189,7 @@ def parse_sales_order_book(uploaded_file):
 # Main UI
 # ------------------------------------------------
 st.title("📦 Sales Order Book & Delivery Lead Time Diagnostics")
-st.write("Upload a Tally Sales Order Outstanding / Order Book export to track Party Accounts (PAs / PLAs), partial consignment lead times, and complete consignment delivery durations.")
+st.write("Upload a Tally Sales Order Outstanding / Order Book export to track Party Accounts (PAs / PLAs), SKU-wise order books, due date schedules, and delivery durations.")
 
 uploaded_file = st.file_uploader("Upload Sales Order Book (Excel or CSV)", type=["xlsx", "xls", "csv"])
 
@@ -263,12 +263,207 @@ if uploaded_file is not None:
         s1.metric("Completed Orders", completed_count)
         s2.metric("Partially Delivered Orders", partial_count)
         s3.metric("Unfulfilled (0% Dispatched)", unfulfilled_count)
-        s4.metric("Distinct Parties (PAs)", filtered_orders["Party Name"].nunique())
+        s4.metric("Distinct SKUs in Book", filtered_orders["Item Name"].nunique())
 
         st.divider()
 
         # ------------------------------------------------
-        # Visualizations
+        # Section: Order Book by SKU
+        # ------------------------------------------------
+        st.subheader("Order Book by SKU")
+        
+        sku_summary = filtered_orders.groupby("Item Name", as_index=False).agg(
+            Order_Lines=("SO Number", "count"),
+            Distinct_Parties=("Party Name", "nunique"),
+            Total_Ordered_Qty=("Ordered Qty", "sum"),
+            Total_Dispatched_Qty=("Dispatched Qty", "sum"),
+            Total_Pending_Qty=("Pending Qty", "sum"),
+            Earliest_Due_Date=("Due Date", "min"),
+            Latest_Due_Date=("Due Date", "max"),
+            Avg_Days_to_1st_Partial=("Days to 1st Partial Delivery", "mean"),
+            Avg_Days_to_Complete=("Days to Complete Delivery", "mean")
+        ).sort_values(by="Total_Pending_Qty", ascending=False)
+
+        sku_summary["Fill Rate %"] = np.where(
+            sku_summary["Total_Ordered_Qty"] > 0,
+            np.round(sku_summary["Total_Dispatched_Qty"] / sku_summary["Total_Ordered_Qty"] * 100, 1),
+            0.0
+        )
+        sku_summary["Avg_Days_to_1st_Partial"] = sku_summary["Avg_Days_to_1st_Partial"].round(1)
+        sku_summary["Avg_Days_to_Complete"] = sku_summary["Avg_Days_to_Complete"].round(1)
+
+        # Horizontal stacked bar chart of Dispatched vs Pending by SKU
+        fig_sku = go.Figure()
+        fig_sku.add_trace(go.Bar(
+            y=sku_summary["Item Name"],
+            x=sku_summary["Total_Dispatched_Qty"],
+            name="Dispatched Qty",
+            orientation="h",
+            marker_color="#00cc96"
+        ))
+        fig_sku.add_trace(go.Bar(
+            y=sku_summary["Item Name"],
+            x=sku_summary["Total_Pending_Qty"],
+            name="Pending Qty",
+            orientation="h",
+            marker_color="#3399ff"
+        ))
+        fig_sku.update_layout(
+            barmode="stack",
+            title="Dispatched vs. Pending Quantity by SKU",
+            xaxis_title="Units",
+            yaxis_title="SKU / Item Name",
+            height=max(350, len(sku_summary) * 28 + 100),
+            yaxis=dict(autorange="reversed")
+        )
+        fig_sku = style_plotly_fig(fig_sku)
+        st.plotly_chart(fig_sku, use_container_width=True)
+
+        sku_display = sku_summary.copy()
+        sku_display["Earliest_Due_Date"] = sku_display["Earliest_Due_Date"].dt.strftime("%Y-%m-%d").fillna("-")
+        sku_display["Latest_Due_Date"] = sku_display["Latest_Due_Date"].dt.strftime("%Y-%m-%d").fillna("-")
+        st.dataframe(sku_display, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        # ------------------------------------------------
+        # Section: Stacked Timeline Charts (PO Date & Due Date by SKU)
+        # ------------------------------------------------
+        st.subheader("Order Volume Timeline by SKU (Stacked Bar Charts)")
+        
+        c_opt1, c_opt2 = st.columns(2)
+        with c_opt1:
+            qty_metric = st.radio(
+                "Quantity Metric to Plot:",
+                ["Ordered Qty", "Pending Qty"],
+                horizontal=True,
+                key="timeline_qty_metric"
+            )
+        with c_opt2:
+            date_axis_choice = st.radio(
+                "Timeline Axis:",
+                ["PO / Order Date (with Due Dates Breakdown)", "Due Date Schedule"],
+                horizontal=True,
+                key="timeline_axis_choice"
+            )
+
+        # Consistent color palette for SKUs
+        unique_skus = sorted(filtered_orders["Item Name"].unique().tolist())
+        palette = (
+            px.colors.qualitative.Plotly
+            + px.colors.qualitative.Set2
+            + px.colors.qualitative.Pastel
+            + px.colors.qualitative.Bold
+        )
+        sku_color_map = {sku: palette[i % len(palette)] for i, sku in enumerate(unique_skus)}
+
+        if date_axis_choice == "PO / Order Date (with Due Dates Breakdown)":
+            # Stacked bar on PO Date, colored by SKU
+            po_grouped = (
+                filtered_orders.dropna(subset=["Order Date"])
+                .groupby(["Order Date", "Item Name"], as_index=False)[qty_metric]
+                .sum()
+            )
+            po_grouped["Date_Str"] = po_grouped["Order Date"].dt.strftime("%Y-%m-%d")
+
+            fig_po = go.Figure()
+            for sku in unique_skus:
+                sub = po_grouped[po_grouped["Item Name"] == sku]
+                if not sub.empty:
+                    fig_po.add_trace(go.Bar(
+                        x=sub["Date_Str"],
+                        y=sub[qty_metric],
+                        name=sku,
+                        marker_color=sku_color_map[sku],
+                        hovertemplate=f"<b>SKU:</b> {sku}<br><b>PO Date:</b> %{{x}}<br><b>{qty_metric}:</b> %{{y:,.0f}}<extra></extra>"
+                    ))
+
+            fig_po.update_layout(
+                barmode="stack",
+                title=f"{qty_metric} Placed on Each PO / Order Date (Stacked by SKU)",
+                xaxis_title="PO / Order Date",
+                yaxis_title=qty_metric,
+                xaxis=dict(type="category")
+            )
+            fig_po = style_plotly_fig(fig_po)
+            st.plotly_chart(fig_po, use_container_width=True)
+
+            # Companion view: Due Dates Breakdown for those orders
+            st.markdown(f"**Orders Due by Delivery Due Date ({qty_metric} Stacked by SKU)**")
+            due_grouped = (
+                filtered_orders.dropna(subset=["Due Date"])
+                .groupby(["Due Date", "Item Name"], as_index=False)[qty_metric]
+                .sum()
+            )
+            due_grouped["Due_Date_Str"] = due_grouped["Due Date"].dt.strftime("%Y-%m-%d")
+
+            fig_due = go.Figure()
+            for sku in unique_skus:
+                sub = due_grouped[due_grouped["Item Name"] == sku]
+                if not sub.empty:
+                    fig_due.add_trace(go.Bar(
+                        x=sub["Due_Date_Str"],
+                        y=sub[qty_metric],
+                        name=sku,
+                        marker_color=sku_color_map[sku],
+                        hovertemplate=f"<b>SKU:</b> {sku}<br><b>Due Date:</b> %{{x}}<br><b>{qty_metric}:</b> %{{y:,.0f}}<extra></extra>"
+                    ))
+
+            fig_due.update_layout(
+                barmode="stack",
+                title=f"{qty_metric} Due on Each Party Due Date (Stacked by SKU)",
+                xaxis_title="Party Due Date",
+                yaxis_title=qty_metric,
+                xaxis=dict(type="category")
+            )
+            fig_due = style_plotly_fig(fig_due)
+            st.plotly_chart(fig_due, use_container_width=True)
+
+        else:
+            # Due Date Schedule primary view
+            due_grouped = (
+                filtered_orders.dropna(subset=["Due Date"])
+                .groupby(["Due Date", "Item Name"], as_index=False)[qty_metric]
+                .sum()
+            )
+            due_grouped["Due_Date_Str"] = due_grouped["Due Date"].dt.strftime("%Y-%m-%d")
+
+            fig_due = go.Figure()
+            for sku in unique_skus:
+                sub = due_grouped[due_grouped["Item Name"] == sku]
+                if not sub.empty:
+                    fig_due.add_trace(go.Bar(
+                        x=sub["Due_Date_Str"],
+                        y=sub[qty_metric],
+                        name=sku,
+                        marker_color=sku_color_map[sku],
+                        hovertemplate=f"<b>SKU:</b> {sku}<br><b>Due Date:</b> %{{x}}<br><b>{qty_metric}:</b> %{{y:,.0f}}<extra></extra>"
+                    ))
+
+            fig_due.update_layout(
+                barmode="stack",
+                title=f"{qty_metric} Due on Each Party Due Date (Stacked by SKU)",
+                xaxis_title="Party Due Date",
+                yaxis_title=qty_metric,
+                xaxis=dict(type="category")
+            )
+            fig_due = style_plotly_fig(fig_due)
+            st.plotly_chart(fig_due, use_container_width=True)
+
+        # PO Date x Due Date Matrix Table
+        with st.expander("View PO Date vs. Due Date Schedule Table by SKU"):
+            sched_df = filtered_orders[[
+                "Order Date", "Due Date", "PO / Order Ref", "SO Number",
+                "Party Name", "Item Name", "Ordered Qty", "Dispatched Qty", "Pending Qty", "Status"
+            ]].sort_values(by=["Due Date", "Order Date", "Item Name"]).copy()
+            sched_df["Order Date"] = sched_df["Order Date"].dt.strftime("%Y-%m-%d").fillna("-")
+            sched_df["Due Date"] = sched_df["Due Date"].dt.strftime("%Y-%m-%d").fillna("-")
+            st.dataframe(sched_df, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        # ------------------------------------------------
+        # Existing Fulfillment & Lead Time Visualizations
         # ------------------------------------------------
         col_chart1, col_chart2 = st.columns(2)
 
@@ -379,6 +574,7 @@ if uploaded_file is not None:
         st.divider()
         out_buffer = io.BytesIO()
         with pd.ExcelWriter(out_buffer, engine="openpyxl") as writer:
+            sku_summary.to_excel(writer, index=False, sheet_name="Order_Book_by_SKU")
             df_orders.to_excel(writer, index=False, sheet_name="Order_Level_Summary")
             if not df_dispatches.empty:
                 df_dispatches.to_excel(writer, index=False, sheet_name="Dispatch_Tranches")
@@ -392,4 +588,3 @@ if uploaded_file is not None:
 
     except Exception as e:
         st.error(f"Error parsing Sales Order Book: {e}")
-

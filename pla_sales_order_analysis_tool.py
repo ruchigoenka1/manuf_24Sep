@@ -11,21 +11,23 @@ import re
 # ------------------------------------------------
 st.set_page_config(page_title="Sales Order Book & Delivery Lead Time Diagnostics", page_icon="📦", layout="wide")
 
-def style_plotly_fig(fig):
+def style_plotly_fig(fig, height=550):
     fig.update_layout(
+        height=height,
         plot_bgcolor='#0E1117',
         paper_bgcolor='#0E1117',
         font=dict(color='white'),
         title_font=dict(color='white'),
+        title=dict(y=0.96, x=0.01, xanchor="left", yanchor="top"),
         legend=dict(
-            font=dict(color='white'),
+            font=dict(color='white', size=11),
             orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1
+            yanchor="top",
+            y=-0.22,
+            xanchor="center",
+            x=0.5
         ),
-        margin=dict(l=20, r=20, t=50, b=20)
+        margin=dict(l=20, r=20, t=60, b=140)
     )
     fig.update_xaxes(showline=True, linewidth=1, linecolor='gray', gridcolor='#2b2b2b')
     fig.update_yaxes(showline=True, linewidth=1, linecolor='gray', gridcolor='#2b2b2b', rangemode="tozero")
@@ -308,15 +310,15 @@ if uploaded_file is not None:
             orientation="h",
             marker_color="#3399ff"
         ))
+        sku_height = max(550, len(sku_summary) * 30 + 180)
         fig_sku.update_layout(
             barmode="stack",
             title="Dispatched vs. Pending Quantity by SKU",
             xaxis_title="Units",
             yaxis_title="SKU / Item Name",
-            height=max(350, len(sku_summary) * 28 + 100),
             yaxis=dict(autorange="reversed")
         )
-        fig_sku = style_plotly_fig(fig_sku)
+        fig_sku = style_plotly_fig(fig_sku, height=sku_height)
         st.plotly_chart(fig_sku, use_container_width=True)
 
         sku_display = sku_summary.copy()
@@ -385,7 +387,7 @@ if uploaded_file is not None:
                 yaxis_title=qty_metric,
                 xaxis=dict(type="category")
             )
-            fig_po = style_plotly_fig(fig_po)
+            fig_po = style_plotly_fig(fig_po, height=680)
             st.plotly_chart(fig_po, use_container_width=True)
 
             # Companion view: Due Dates Breakdown for those orders
@@ -416,7 +418,7 @@ if uploaded_file is not None:
                 yaxis_title=qty_metric,
                 xaxis=dict(type="category")
             )
-            fig_due = style_plotly_fig(fig_due)
+            fig_due = style_plotly_fig(fig_due, height=680)
             st.plotly_chart(fig_due, use_container_width=True)
 
         else:
@@ -447,7 +449,7 @@ if uploaded_file is not None:
                 yaxis_title=qty_metric,
                 xaxis=dict(type="category")
             )
-            fig_due = style_plotly_fig(fig_due)
+            fig_due = style_plotly_fig(fig_due, height=680)
             st.plotly_chart(fig_due, use_container_width=True)
 
         # PO Date x Due Date Matrix Table

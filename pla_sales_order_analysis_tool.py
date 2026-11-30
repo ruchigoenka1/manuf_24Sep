@@ -193,7 +193,23 @@ def parse_sales_order_book(uploaded_file):
 # ------------------------------------------------
 # Daily Pending Order Aging Calculator
 # ------------------------------------------------
-def compute_daily_pending_aging(df_orders, df_dispatches, window_size):
+def parse_custom_breakpoints(raw_str):
+    parts = [p.strip() for p in raw_str.split(",") if p.strip() != ""]
+    if not parts:
+        return None
+    try:
+        nums = sorted(set(int(p) for p in parts))
+    except ValueError:
+        return None
+    if any(n < 0 for n in nums):
+        return None
+    if nums[0] != 0:
+        nums = [0] + nums
+    if len(nums) < 2:
+        return None
+    return nums
+
+def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval", window_size=7, custom_breaks=None):
     valid_orders = df_orders.dropna(subset=["Order Date"]).copy()
     if valid_orders.empty:
         return pd.DataFrame(), []
@@ -214,22 +230,42 @@ def compute_daily_pending_aging(df_orders, df_dispatches, window_size):
         for line_id, grp in df_dispatches.groupby("Line_ID"):
             disp_by_line[line_id] = list(zip(grp["Dispatch Date"].values, grp["Dispatched Qty"].values))
 
-    # Build dynamic age buckets based on user's window_size (e.g., 7 -> 0-7, 8-14, 15-21, ...)
-    max_possible_age = max(0, (end_date - start_date).days)
-    num_buckets = (max_possible_age // window_size) + 1
-    bucket_labels = []
-    for b in range(num_buckets):
-        low = 0 if b == 0 else b * window_size + 1
-        high = (b + 1) * window_size
-        bucket_labels.append(f"{low}-{high} Days")
+    if mode == "Custom Breakpoints" and custom_breaks and len(custom_breaks) >= 2:
+        # Example: custom_breaks = [0, 6, 10, 12, 15]
+        # Buckets: "0-6 Days", "7-10 Days", "11-12 Days", "13-15 Days", "> 15 Days"
+        bucket_labels = []
+        bounds = []
+        for i in range(len(custom_breaks) - 1):
+            low = 0 if i == 0 else custom_breaks[i] + 1
+            high = custom_breaks[i + 1]
+            lbl = f"{low}-{high} Days" if low <= high else f"{high} Days"
+            bucket_labels.append(lbl)
+            bounds.append((low, high, lbl))
+        overflow_lbl = f"> {custom_breaks[-1]} Days"
+        bucket_labels.append(overflow_lbl)
 
-    def get_bucket_label(age_days):
-        if age_days <= window_size:
-            b_idx = 0
-        else:
-            b_idx = (age_days - 1) // window_size
-        b_idx = min(b_idx, len(bucket_labels) - 1)
-        return bucket_labels[b_idx]
+        def get_bucket_label(age_days):
+            for low, high, lbl in bounds:
+                if age_days <= high:
+                    return lbl
+            return overflow_lbl
+    else:
+        # Fixed Interval mode (e.g., 6 -> 0-6 Days, 7-12 Days, 13-18 Days, ...)
+        max_possible_age = max(0, (end_date - start_date).days)
+        num_buckets = (max_possible_age // window_size) + 1
+        bucket_labels = []
+        for b in range(num_buckets):
+            low = 0 if b == 0 else b * window_size + 1
+            high = (b + 1) * window_size
+            bucket_labels.append(f"{low}-{high} Days")
+
+        def get_bucket_label(age_days):
+            if age_days <= window_size:
+                b_idx = 0
+            else:
+                b_idx = (age_days - 1) // window_size
+            b_idx = min(b_idx, len(bucket_labels) - 1)
+            return bucket_labels[b_idx]
 
     daily_records = []
     for current_day in all_dates:
@@ -349,28 +385,76 @@ if uploaded_file is not None:
         st.subheader("Daily Pending Order Aging Over Time")
         st.markdown("Tracks total open pending quantity on every calendar date, color-coded by how many days each order has been waiting since its PO / Order Date.")
 
-        col_w1, col_w2 = st.columns([1, 2])
+        col_w1, col_w2, col_w3 = st.columns([1.2, 1.4, 1.4])
         with col_w1:
-            pending_window = st.number_input(
-                "Pending Aging Window (Days per Color Bucket)",
-                min_value=1,
-                max_value=90,
-                value=7,
-                step=1,
-                help="E.g., 7 groups open orders into 0-7 Days, 8-14 Days, 15-21 Days, etc."
+            window_mode = st.radio(
+                "Aging Window Mode",
+                ["Fixed Interval", "Custom Breakpoints"],
+                horizontal=True,
+                key="aging_window_mode"
             )
 
-        df_aging, active_buckets = compute_daily_pending_aging(filtered_orders, filtered_dispatches, int(pending_window))
+        with col_w2:
+            if window_mode == "Fixed Interval":
+                pending_window = st.number_input(
+                    "Pending Aging Window (Days per Color Bucket)",
+                    min_value=1,
+                    max_value=90,
+                    value=6,
+                    step=1,
+                    help="E.g., 6 groups open orders into 0-6 Days, 7-12 Days, 13-18 Days, etc."
+                )
+                custom_breaks = None
+                window_title_tag = f"{int(pending_window)}-Day Windows"
+            else:
+                custom_input = st.text_input(
+                    "Custom Window Breakpoints (comma-separated days)",
+                    value="0,6,10,12,15",
+                    help="E.g., 0,6,10,12,15 creates buckets: 0-6 Days, 7-10 Days, 11-12 Days, 13-15 Days, and > 15 Days."
+                )
+                custom_breaks = parse_custom_breakpoints(custom_input)
+                pending_window = 6
+                if custom_breaks is None:
+                    st.warning("Invalid format. Enter ascending non-negative integers separated by commas (e.g., 0,6,10,12,15). Falling back to 6-day fixed window.")
+                    window_mode = "Fixed Interval"
+                    window_title_tag = "6-Day Windows"
+                else:
+                    window_title_tag = f"Custom Windows ({','.join(map(str, custom_breaks))})"
+
+        with col_w3:
+            aging_sku_options = ["All SKUs"] + sorted(filtered_orders["Item Name"].unique().tolist())
+            selected_aging_sku = st.selectbox(
+                "Filter Aging Chart by SKU",
+                aging_sku_options,
+                key="aging_sku_selector"
+            )
+
+        aging_orders_subset = filtered_orders.copy()
+        aging_dispatches_subset = filtered_dispatches.copy()
+        if selected_aging_sku != "All SKUs":
+            aging_orders_subset = aging_orders_subset[aging_orders_subset["Item Name"] == selected_aging_sku]
+            if not aging_dispatches_subset.empty:
+                aging_dispatches_subset = aging_dispatches_subset[
+                    aging_dispatches_subset["Line_ID"].isin(aging_orders_subset["Line_ID"].unique())
+                ]
+
+        df_aging, active_buckets = compute_daily_pending_aging(
+            aging_orders_subset,
+            aging_dispatches_subset,
+            mode=window_mode,
+            window_size=int(pending_window),
+            custom_breaks=custom_breaks
+        )
 
         if not df_aging.empty and active_buckets:
             # Color gradient from green (fresh) -> yellow/amber -> orange -> red/crimson (heavily aged)
             aging_colors = [
-                "#00cc96",  # Bucket 1 (e.g., 0-7 Days) - Fresh Green
-                "#3399ff",  # Bucket 2 (e.g., 8-14 Days) - Blue
-                "#ffd166",  # Bucket 3 (e.g., 15-21 Days) - Yellow
-                "#ff9f1c",  # Bucket 4 (e.g., 22-28 Days) - Orange
-                "#ff595e",  # Bucket 5 (e.g., 29-35 Days) - Coral Red
-                "#d90429",  # Bucket 6 (e.g., 36-42 Days) - Deep Red
+                "#00cc96",  # Bucket 1 - Fresh Green
+                "#3399ff",  # Bucket 2 - Blue
+                "#ffd166",  # Bucket 3 - Yellow
+                "#ff9f1c",  # Bucket 4 - Orange
+                "#ff595e",  # Bucket 5 - Coral Red
+                "#d90429",  # Bucket 6 - Deep Red
                 "#9b5de5",  # Bucket 7+ - Purple
                 "#f15bb5"   # Bucket 8+ - Magenta
             ]
@@ -387,9 +471,10 @@ if uploaded_file is not None:
                     hovertemplate=f"<b>Date:</b> %{{x}}<br><b>Age Bucket:</b> {bucket}<br><b>Pending Qty:</b> %{{y:,.0f}}<extra></extra>"
                 ))
 
+            sku_label = f" — {selected_aging_sku}" if selected_aging_sku != "All SKUs" else ""
             fig_aging.update_layout(
                 barmode="stack",
-                title=f"Daily Open Pending Quantity by Order Age ({int(pending_window)}-Day Windows)",
+                title=f"Daily Open Pending Quantity by Order Age ({window_title_tag}){sku_label}",
                 xaxis_title="Calendar Date",
                 yaxis_title="Open Pending Quantity (Units)",
                 xaxis=dict(type="category")

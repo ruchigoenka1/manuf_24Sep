@@ -94,6 +94,7 @@ pg = st.navigation([
     eoq_page,
     eoq_review_period_audit_page,
     review_period_optimization_page,
+    pla_sales_order_page
     # dem_hist_page, 
     # dem_analysis_page, 
     # cont_review_page, 

@@ -73,6 +73,7 @@ inv_assess_page = st.Page("inv_assessment_simulator.py", title="Inventory Simula
 eoq_page = st.Page("eoq_page.py", title="EOQ Calculator", icon="⚖️")
 eoq_review_period_audit_page = st.Page("quantity_review_period_audit.py", title="Quantity and Review Period Audit", icon="⚖️")
 review_period_optimization_page = st.Page("review_period_optimization.py", title="Review Period Optimization", icon="⚖️")
+pla_sales_order_page = st.Page("pla_sales_order_analysis_tool.py", title="PLA Sales Analysis Tool", icon="⚖️")
 
 # dem_hist_page = st.Page("2_Demand_Histogram.py", title="Demand Histogram Simulator", icon="📊")
 # dem_analysis_page = st.Page("3_Demand_Analysis.py", title="Demand Analysis", icon="📈")

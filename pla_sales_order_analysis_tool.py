@@ -447,25 +447,47 @@ if uploaded_file is not None:
             help="Orders completely dispatched within this many days from Order Date are counted as On-Time."
         )
 
-        # Compute Target Dispatch Date & SLA Status dynamically from user input
-        df_orders["Target Dispatch Date"] = df_orders["Order Date"] + pd.to_timedelta(int(target_dispatch_days), unit="D")
+        # Compute Target Dispatch Date, Threshold Delayed Qty & SLA Status dynamically
+        thresh_int = int(target_dispatch_days)
+        df_orders["Target Dispatch Date"] = df_orders["Order Date"] + pd.to_timedelta(thresh_int, unit="D")
         df_orders["Dispatch SLA Status"] = np.where(
             df_orders["Status"] == "Completed",
-            np.where(df_orders["Days to Complete Delivery"] <= int(target_dispatch_days), "On-Time", "Late"),
+            np.where(df_orders["Days to Complete Delivery"] <= thresh_int, "On-Time", "Late"),
             np.where(
                 df_orders["Status"] == "Short-Closed / Cancelled",
                 "-",
-                np.where(df_orders["Days to Latest Dispatch"] > int(target_dispatch_days), "Overdue SLA", "Open Within SLA")
+                np.where(df_orders["Days to Latest Dispatch"] > thresh_int, "Overdue SLA", "Open Within SLA")
             )
         )
 
         if not df_dispatches.empty:
-            df_dispatches["Target Dispatch Date"] = df_dispatches["Order Date"] + pd.to_timedelta(int(target_dispatch_days), unit="D")
+            df_dispatches["Target Dispatch Date"] = df_dispatches["Order Date"] + pd.to_timedelta(thresh_int, unit="D")
             df_dispatches["On-Time vs Target SLA"] = np.where(
-                df_dispatches["Days from Order to Dispatch"] <= int(target_dispatch_days),
+                df_dispatches["Days from Order to Dispatch"] <= thresh_int,
                 "On-Time",
                 "Late"
             )
+            late_disp_by_line = (
+                df_dispatches[df_dispatches["Days from Order to Dispatch"] > thresh_int]
+                .groupby("Line_ID")["Dispatched Qty"]
+                .sum()
+            )
+            ontime_disp_by_line = (
+                df_dispatches[df_dispatches["Days from Order to Dispatch"] <= thresh_int]
+                .groupby("Line_ID")["Dispatched Qty"]
+                .sum()
+            )
+            df_orders["Late Dispatched Qty"] = df_orders["Line_ID"].map(late_disp_by_line).fillna(0.0)
+            df_orders["On-Time Dispatched Qty"] = df_orders["Line_ID"].map(ontime_disp_by_line).fillna(0.0)
+        else:
+            df_orders["Late Dispatched Qty"] = 0.0
+            df_orders["On-Time Dispatched Qty"] = 0.0
+
+        df_orders["Dispatched after threshold days"] = np.where(
+            df_orders["Late Dispatched Qty"] > 0,
+            "Yes",
+            "No"
+        )
 
         st.sidebar.divider()
 
@@ -553,16 +575,39 @@ if uploaded_file is not None:
             )
             if inline_target != int(target_dispatch_days):
                 target_dispatch_days = inline_target
-                filtered_orders["Target Dispatch Date"] = filtered_orders["Order Date"] + pd.to_timedelta(int(target_dispatch_days), unit="D")
+                thresh_int = int(target_dispatch_days)
+                filtered_orders["Target Dispatch Date"] = filtered_orders["Order Date"] + pd.to_timedelta(thresh_int, unit="D")
                 filtered_orders["Dispatch SLA Status"] = np.where(
                     filtered_orders["Status"] == "Completed",
-                    np.where(filtered_orders["Days to Complete Delivery"] <= int(target_dispatch_days), "On-Time", "Late"),
+                    np.where(filtered_orders["Days to Complete Delivery"] <= thresh_int, "On-Time", "Late"),
                     np.where(filtered_orders["Status"] == "Short-Closed / Cancelled", "-", "Pending")
                 )
-                base_cleared_orders["Target Dispatch Date"] = base_cleared_orders["Order Date"] + pd.to_timedelta(int(target_dispatch_days), unit="D")
+                if not filtered_dispatches.empty:
+                    filtered_dispatches["Target Dispatch Date"] = filtered_dispatches["Order Date"] + pd.to_timedelta(thresh_int, unit="D")
+                    filtered_dispatches["On-Time vs Target SLA"] = np.where(
+                        filtered_dispatches["Days from Order to Dispatch"] <= thresh_int,
+                        "On-Time",
+                        "Late"
+                    )
+                    late_map = (
+                        filtered_dispatches[filtered_dispatches["Days from Order to Dispatch"] > thresh_int]
+                        .groupby("Line_ID")["Dispatched Qty"]
+                        .sum()
+                    )
+                    ontime_map = (
+                        filtered_dispatches[filtered_dispatches["Days from Order to Dispatch"] <= thresh_int]
+                        .groupby("Line_ID")["Dispatched Qty"]
+                        .sum()
+                    )
+                    filtered_orders["Late Dispatched Qty"] = filtered_orders["Line_ID"].map(late_map).fillna(0.0)
+                    filtered_orders["On-Time Dispatched Qty"] = filtered_orders["Line_ID"].map(ontime_map).fillna(0.0)
+                    filtered_orders["Dispatched after threshold days"] = np.where(
+                        filtered_orders["Late Dispatched Qty"] > 0, "Yes", "No"
+                    )
+                base_cleared_orders["Target Dispatch Date"] = base_cleared_orders["Order Date"] + pd.to_timedelta(thresh_int, unit="D")
                 base_cleared_orders["Dispatch SLA Status"] = np.where(
                     base_cleared_orders["Status"] == "Completed",
-                    np.where(base_cleared_orders["Days to Complete Delivery"] <= int(target_dispatch_days), "On-Time", "Late"),
+                    np.where(base_cleared_orders["Days to Complete Delivery"] <= thresh_int, "On-Time", "Late"),
                     np.where(base_cleared_orders["Status"] == "Short-Closed / Cancelled", "-", "Pending")
                 )
 
@@ -1575,7 +1620,7 @@ if uploaded_file is not None:
 
             st.dataframe(sku_demand_table_show, use_container_width=True, hide_index=True)
 
-            # SKU-Specific Daily Order Pattern Drilldown Chart
+            # SKU-Specific Daily Order Pattern Drilldown Chart (Stacked by On-Time vs Delayed > Threshold vs Pending)
             col_sdp1, col_sdp2 = st.columns([1.6, 1.4])
             with col_sdp1:
                 sku_drill_pool = sku_demand_filtered["Item Name"].tolist() if not sku_demand_filtered.empty else sku_demand_df["Item Name"].tolist()
@@ -1592,23 +1637,75 @@ if uploaded_file is not None:
                     key="sku_demand_pattern_metric_radio"
                 )
 
-            s_sub_daily = s_daily[s_daily["Item Name"] == selected_demand_sku].copy()
-            full_cal_sku = pd.DataFrame({"Order Date": pd.date_range(start=min_o_date, end=max_o_date, freq="D")})
-            s_timeline = full_cal_sku.merge(s_sub_daily, on="Order Date", how="left").fillna(0)
-            s_timeline["Date_Str"] = s_timeline["Order Date"].dt.strftime("%Y-%m-%d")
+            sku_orders_detail = valid_demand_orders[valid_demand_orders["Item Name"] == selected_demand_sku].copy()
+            sku_orders_detail["Is_Delayed_Line"] = (
+                (sku_orders_detail["Late Dispatched Qty"] > 0)
+                | ((sku_orders_detail["Pending Qty"] > 0) & (sku_orders_detail["Days to Latest Dispatch"] > int(target_dispatch_days)))
+            )
 
-            sy_col = "Daily_Qty" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Daily_Lines"
-            sy_label = "Ordered Units" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Order Lines"
-            s_active_avg_val = s_sub_daily[sy_col].mean() if not s_sub_daily.empty else 0.0
+            full_cal_sku = pd.DataFrame({"Order Date": pd.date_range(start=min_o_date, end=max_o_date, freq="D")})
+            s_sub_daily = s_daily[s_daily["Item Name"] == selected_demand_sku].copy()
 
             fig_sdp = go.Figure()
-            fig_sdp.add_trace(go.Bar(
-                x=s_timeline["Date_Str"],
-                y=s_timeline[sy_col],
-                name=sy_label,
-                marker_color="#3399ff",
-                hovertemplate=f"<b>Date:</b> %{{x}}<br><b>{sy_label}:</b> %{{y:,.0f}}<extra></extra>"
-            ))
+            if sku_demand_chart_metric == "Ordered Quantity (Units)":
+                daily_split = sku_orders_detail.groupby("Order Date", as_index=False).agg(
+                    On_Time_Units=("On-Time Dispatched Qty", "sum"),
+                    Delayed_Units=("Late Dispatched Qty", "sum"),
+                    Pending_Units=("Pending Qty", "sum"),
+                    Total_Units=("Ordered Qty", "sum")
+                )
+                s_timeline = full_cal_sku.merge(daily_split, on="Order Date", how="left").fillna(0)
+                s_timeline["Date_Str"] = s_timeline["Order Date"].dt.strftime("%Y-%m-%d")
+                sy_label = "Ordered Units"
+                s_active_avg_val = s_sub_daily["Daily_Qty"].mean() if not s_sub_daily.empty else 0.0
+
+                fig_sdp.add_trace(go.Bar(
+                    x=s_timeline["Date_Str"],
+                    y=s_timeline["On_Time_Units"],
+                    name=f"Dispatched Within Threshold (≤ {int(target_dispatch_days)}d)",
+                    marker_color="#3399ff",
+                    hovertemplate="<b>Order Date:</b> %{x}<br><b>Dispatched ≤ Threshold:</b> %{y:,.0f} units<extra></extra>"
+                ))
+                fig_sdp.add_trace(go.Bar(
+                    x=s_timeline["Date_Str"],
+                    y=s_timeline["Delayed_Units"],
+                    name=f"Dispatched After Threshold (> {int(target_dispatch_days)}d)",
+                    marker_color="#ff595e",
+                    hovertemplate="<b>Order Date:</b> %{x}<br><b>Dispatched After Threshold:</b> %{y:,.0f} units<extra></extra>"
+                ))
+                fig_sdp.add_trace(go.Bar(
+                    x=s_timeline["Date_Str"],
+                    y=s_timeline["Pending_Units"],
+                    name="Pending / Unfulfilled Units",
+                    marker_color="#ffd166",
+                    hovertemplate="<b>Order Date:</b> %{x}<br><b>Pending Units:</b> %{y:,.0f} units<extra></extra>"
+                ))
+            else:
+                daily_line_split = sku_orders_detail.groupby("Order Date", as_index=False).agg(
+                    Delayed_Lines=("Is_Delayed_Line", "sum"),
+                    Total_Lines=("Line_ID", "count")
+                )
+                daily_line_split["On_Time_Lines"] = daily_line_split["Total_Lines"] - daily_line_split["Delayed_Lines"]
+                s_timeline = full_cal_sku.merge(daily_line_split, on="Order Date", how="left").fillna(0)
+                s_timeline["Date_Str"] = s_timeline["Order Date"].dt.strftime("%Y-%m-%d")
+                sy_label = "Order Lines"
+                s_active_avg_val = s_sub_daily["Daily_Lines"].mean() if not s_sub_daily.empty else 0.0
+
+                fig_sdp.add_trace(go.Bar(
+                    x=s_timeline["Date_Str"],
+                    y=s_timeline["On_Time_Lines"],
+                    name=f"Order Lines Within Threshold (≤ {int(target_dispatch_days)}d)",
+                    marker_color="#3399ff",
+                    hovertemplate="<b>Order Date:</b> %{x}<br><b>Within Threshold Lines:</b> %{y:,.0f}<extra></extra>"
+                ))
+                fig_sdp.add_trace(go.Bar(
+                    x=s_timeline["Date_Str"],
+                    y=s_timeline["Delayed_Lines"],
+                    name=f"Order Lines Delayed (> {int(target_dispatch_days)}d)",
+                    marker_color="#ff595e",
+                    hovertemplate="<b>Order Date:</b> %{x}<br><b>Delayed Lines:</b> %{y:,.0f}<extra></extra>"
+                ))
+
             if s_active_avg_val > 0:
                 fig_sdp.add_hline(
                     y=s_active_avg_val,
@@ -1619,9 +1716,10 @@ if uploaded_file is not None:
                     annotation_position="top right",
                     annotation_font_color="#ff9f1c"
                 )
-            fig_sdp = style_plotly_fig(fig_sdp, height=440)
+            fig_sdp = style_plotly_fig(fig_sdp, height=470)
             fig_sdp.update_layout(
-                title=f"Daily SKU Demand Pattern — {selected_demand_sku}",
+                barmode="stack",
+                title=f"Daily SKU Demand Pattern (On-Time vs. Dispatched After {int(target_dispatch_days)}d Threshold) — {selected_demand_sku}",
                 xaxis_title="Order Date",
                 yaxis_title=sy_label,
                 xaxis=dict(
@@ -1630,21 +1728,26 @@ if uploaded_file is not None:
                     tickangle=-45,
                     automargin=True
                 ),
-                showlegend=False,
-                margin=dict(l=20, r=20, t=70, b=90)
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.02,
+                    xanchor="right",
+                    x=1.0
+                ),
+                margin=dict(l=20, r=20, t=80, b=90)
             )
             st.plotly_chart(fig_sdp, use_container_width=True)
 
             # ------------------------------------------------
             # Selected SKU Consolidated Summary & Customer × Date Breakdown
             # ------------------------------------------------
-            sku_orders_detail = valid_demand_orders[valid_demand_orders["Item Name"] == selected_demand_sku].copy()
-
             if not sku_orders_detail.empty:
                 st.markdown(f"#### 📋 Consolidated Summary & Customer-Wise Order Breakdown — `{selected_demand_sku}`")
 
                 cons_ordered = sku_orders_detail["Ordered Qty"].sum()
                 cons_dispatched = sku_orders_detail["Dispatched Qty"].sum()
+                cons_late_disp = sku_orders_detail["Late Dispatched Qty"].sum()
                 cons_pending = sku_orders_detail["Pending Qty"].sum()
                 cons_lines = len(sku_orders_detail)
                 cons_sos = sku_orders_detail["SO Number"].nunique()
@@ -1653,12 +1756,12 @@ if uploaded_file is not None:
 
                 sc1, sc2, sc3, sc4, sc5 = st.columns(5)
                 sc1.metric("Consolidated Ordered Qty", f"{int(cons_ordered):,} units", f"{cons_lines:,} lines / {cons_sos:,} SOs")
-                sc2.metric("Consolidated Dispatched", f"{int(cons_dispatched):,} units")
+                sc2.metric("Consolidated Dispatched", f"{int(cons_dispatched):,} units", f"{int(cons_late_disp):,} units > {int(target_dispatch_days)}d")
                 sc3.metric("Consolidated Pending", f"{int(cons_pending):,} units")
                 sc4.metric("Active Order Days", f"{cons_days:,} days")
                 sc5.metric("Ordering Customers", f"{cons_custs:,} parties")
 
-                # Customer × Order Date Pivot Matrix with Row & Column Totals
+                # Customer × Order Date Pivot Matrix with Total as First Data Column
                 sku_orders_detail["Date_Str"] = sku_orders_detail["Order Date"].dt.strftime("%Y-%m-%d")
                 matrix_val_col = "Ordered Qty" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Line_ID"
                 matrix_agg_fn = "sum" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "count"
@@ -1674,8 +1777,6 @@ if uploaded_file is not None:
 
                 date_cols_sorted = sorted(cust_date_matrix.columns.tolist())
                 cust_date_matrix[total_col_label] = cust_date_matrix[date_cols_sorted].sum(axis=1)
-                
-                # Place Total column first, followed by chronological dates
                 ordered_cols = [total_col_label] + date_cols_sorted
                 cust_date_matrix = (
                     cust_date_matrix[ordered_cols]
@@ -1683,7 +1784,6 @@ if uploaded_file is not None:
                     .reset_index()
                 )
 
-                # Append Consolidated Bottom Total Row
                 total_row = {"Party Name": "TOTAL (All Customers)"}
                 for c in ordered_cols:
                     total_row[c] = cust_date_matrix[c].sum()
@@ -1692,13 +1792,105 @@ if uploaded_file is not None:
                 st.markdown(f"**Customer × Date Order Matrix ({sku_demand_chart_metric})**")
                 st.dataframe(cust_date_matrix, use_container_width=True, hide_index=True)
 
-                # Line-by-Line Chronological Order Log for Selected SKU
-                with st.expander(f"View Individual Customer Orders for `{selected_demand_sku}` ({cons_lines} lines)", expanded=False):
+                # Line-by-Line Chronological Order Log with "Dispatched after threshold days" + Light Red Row Highlight
+                with st.expander(f"View Individual Customer Orders for `{selected_demand_sku}` ({cons_lines} lines)", expanded=True):
                     sku_line_log = sku_orders_detail[[
                         "Date_Str", "Party Name", "SO Number", "PO / Order Ref",
-                        "Ordered Qty", "Dispatched Qty", "Pending Qty", "Report Section", "Status"
-                    ]].rename(columns={"Date_Str": "Order Date"}).sort_values(by=["Order Date", "Party Name"])
-                    st.dataframe(sku_line_log, use_container_width=True, hide_index=True)
+                        "Ordered Qty", "Dispatched Qty", "Late Dispatched Qty", "Pending Qty",
+                        "Dispatched after threshold days", "Report Section", "Status"
+                    ]].rename(columns={
+                        "Date_Str": "Order Date",
+                        "Late Dispatched Qty": f"Late Qty (> {int(target_dispatch_days)}d)"
+                    }).sort_values(by=["Order Date", "Party Name"]).reset_index(drop=True)
+
+                    def highlight_threshold_delay(row):
+                        if row["Dispatched after threshold days"] == "Yes":
+                            return ["background-color: rgba(255, 89, 94, 0.28); color: #ffffff"] * len(row)
+                        return [""] * len(row)
+
+                    styled_sku_log = sku_line_log.style.apply(highlight_threshold_delay, axis=1)
+                    st.dataframe(styled_sku_log, use_container_width=True, hide_index=True)
+
+                # ------------------------------------------------
+                # PO / SO Dispatch Details Lookup Table
+                # ------------------------------------------------
+                st.markdown("#### 🔍 PO / SO Dispatch Details Lookup")
+                col_lkp1, col_lkp2 = st.columns([1.4, 1.6])
+                with col_lkp1:
+                    po_so_text_query = st.text_input(
+                        "Enter PO / Order Ref or SO Number (partial or exact)",
+                        value="",
+                        placeholder="e.g., SO/956/26-27 or POP/00594",
+                        key="po_so_dispatch_lookup_text"
+                    ).strip()
+                with col_lkp2:
+                    sku_so_options = ["(Select from this SKU's SO / PO list)"] + sorted(
+                        sku_orders_detail["SO Number"].dropna().unique().tolist()
+                    )
+                    selected_so_dropdown = st.selectbox(
+                        "Or Pick an SO Number from Selected SKU",
+                        sku_so_options,
+                        key="po_so_dispatch_lookup_dropdown"
+                    )
+
+                lookup_token = po_so_text_query if po_so_text_query != "" else (
+                    selected_so_dropdown if selected_so_dropdown != "(Select from this SKU's SO / PO list)" else ""
+                )
+
+                if lookup_token != "":
+                    matched_orders = filtered_orders[
+                        filtered_orders["SO Number"].astype(str).str.contains(lookup_token, case=False, na=False, regex=False)
+                        | filtered_orders["PO / Order Ref"].astype(str).str.contains(lookup_token, case=False, na=False, regex=False)
+                    ].copy()
+
+                    if not matched_orders.empty:
+                        st.markdown(f"**Matched Order Line(s) for `{lookup_token}` ({len(matched_orders)} line(s))**")
+                        matched_order_disp = matched_orders[[
+                            "Order Date", "SO Number", "PO / Order Ref", "Party Name", "Item Name",
+                            "Ordered Qty", "Dispatched Qty", "Late Dispatched Qty", "Pending Qty",
+                            "Dispatched after threshold days", "Status"
+                        ]].copy()
+                        matched_order_disp["Order Date"] = matched_order_disp["Order Date"].dt.strftime("%Y-%m-%d").fillna("-")
+                        matched_order_disp = matched_order_disp.rename(
+                            columns={"Late Dispatched Qty": f"Late Qty (> {int(target_dispatch_days)}d)"}
+                        )
+                        st.dataframe(
+                            matched_order_disp.style.apply(highlight_threshold_delay, axis=1),
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                        matched_dispatches = filtered_dispatches[
+                            filtered_dispatches["Line_ID"].isin(matched_orders["Line_ID"].unique())
+                        ].copy()
+
+                        if not matched_dispatches.empty:
+                            matched_dispatches["Dispatched after threshold days"] = np.where(
+                                matched_dispatches["Days from Order to Dispatch"] > int(target_dispatch_days),
+                                "Yes",
+                                "No"
+                            )
+                            disp_lookup_table = matched_dispatches[[
+                                "SO Number", "PO / Order Ref", "Party Name", "Item Name",
+                                "Order Date", "Tranche #", "Invoice Ref", "Dispatch Date",
+                                "Dispatched Qty", "Cumulative Dispatched", "Ordered Qty",
+                                "Cumulative Fill %", "Days from Order to Dispatch",
+                                "Dispatched after threshold days"
+                            ]].sort_values(by=["Order Date", "SO Number", "Tranche #"]).copy()
+
+                            for dcol in ["Order Date", "Dispatch Date"]:
+                                disp_lookup_table[dcol] = disp_lookup_table[dcol].dt.strftime("%Y-%m-%d").fillna("-")
+
+                            st.markdown(f"**Invoice / Consignment Dispatch Tranches for `{lookup_token}`**")
+                            st.dataframe(
+                                disp_lookup_table.style.apply(highlight_threshold_delay, axis=1),
+                                use_container_width=True,
+                                hide_index=True
+                            )
+                        else:
+                            st.info(f"No GST Sales dispatch tranches recorded yet for `{lookup_token}` (0% dispatched / pending).")
+                    else:
+                        st.warning(f"No Sales Order or PO matching `{lookup_token}` found in the current order book.")
 
         st.divider()
 

@@ -34,7 +34,7 @@ def style_plotly_fig(fig, height=550):
     return fig
 
 # ------------------------------------------------
-# Tally Sales Order Book Parser
+# Tally Sales Order Book Parser (7-Col & 9-Col Unified)
 # ------------------------------------------------
 def parse_sales_order_book(uploaded_file):
     if uploaded_file.name.endswith('.csv'):
@@ -42,83 +42,163 @@ def parse_sales_order_book(uploaded_file):
     else:
         raw_df = pd.read_excel(uploaded_file, header=None)
 
-    # Locate the table header row dynamically
+    # Locate the table header row dynamically and detect column layout
     header_idx = None
+    col_map = None
+
     for idx, row in raw_df.iterrows():
         c0 = str(row[0]).strip() if pd.notna(row[0]) else ""
         c1 = str(row[1]).strip() if pd.notna(row[1]) else ""
-        if c0 == "Date" and c1 == "Order Number":
+        c2 = str(row[2]).strip() if pd.notna(row[2]) else ""
+        if c0 == "Date" and (c1 == "Order Number" or c1 == "Order"):
             header_idx = idx
+            if "Dispatch" in c2 or raw_df.shape[1] >= 9:
+                col_map = {
+                    "format": "9-col",
+                    "date": 0, "order_ref": 1, "disp_date": 2,
+                    "party": 3, "item": 4, "ordered": 5,
+                    "pending": 6, "due": 7, "overdue": 8
+                }
+            else:
+                col_map = {
+                    "format": "7-col",
+                    "date": 0, "order_ref": 1, "disp_date": None,
+                    "party": 2, "item": 3, "ordered": 4,
+                    "pending": 5, "due": 6, "overdue": None
+                }
             break
 
-    if header_idx is None:
-        raise ValueError("Could not locate standard 'Date' and 'Order Number' headers in the uploaded sheet.")
+    if header_idx is None or col_map is None:
+        raise ValueError("Could not locate standard Tally 'Date' and 'Order / Order Number' headers in the uploaded sheet.")
 
     records = []
     current_order = None
+    current_section = "Outstanding"
 
     for idx in range(header_idx + 1, len(raw_df)):
         row = raw_df.iloc[idx]
-        col0 = row[0]  # Date (PO / Order Date)
-        col1 = str(row[1]).strip() if pd.notna(row[1]) else ""  # Order Number / Voucher Type
-        col2 = row[2]  # Dispatch Date
-        col3 = str(row[3]).strip() if pd.notna(row[3]) else ""  # Party's Name / Voucher Ref
-        col4 = row[4]  # Name of Item (on master row) or Qty (on sub-rows)
-        col5 = row[5]  # Ordered Quantity
-        col6 = row[6]  # Pending Quantity
-        col7 = row[7]  # Party Date Due on
-        col8 = str(row[8]).strip() if pd.notna(row[8]) else ""  # OverDue
+        c0 = row[col_map["date"]]
+        c1 = str(row[col_map["order_ref"]]).strip() if pd.notna(row[col_map["order_ref"]]) else ""
+        s0 = str(c0).strip() if pd.notna(c0) else ""
 
-        # Skip section banners or grand total footer
-        if pd.isna(col0) and col1 == "":
+        # Skip blank rows, section banners, repeated headers, and totals
+        if s0 == "" and c1 == "":
             continue
-        if isinstance(col0, str) and "Sales Orders Outstanding" in col0:
+        if "Sales Orders Outstanding" in s0:
+            current_section = "Outstanding"
+            continue
+        if "Sales Orders Cleared" in s0:
+            current_section = "Cleared"
+            continue
+        if s0 == "Date" and (c1 == "Order" or c1 == "Order Number"):
+            continue
+        if s0 == "" and c1 == "Number":
+            continue
+        if re.match(r'^\d{1,2}-[A-Za-z]{3}-\d{2,4}\s+to\s+', s0):
+            continue
+        if s0 in ("Total", "Grand Total"):
             continue
 
-        # Master Order Line (identified by populated Ordered Qty & Pending Qty)
-        if pd.notna(col5) and pd.notna(col6):
+        party_val = str(row[col_map["party"]]).strip() if pd.notna(row[col_map["party"]]) else ""
+        item_val = row[col_map["item"]]
+        ordered_val = row[col_map["ordered"]]
+        pending_val = row[col_map["pending"]]
+        due_val = row[col_map["due"]]
+
+        is_sub_voucher = (
+            c1.startswith("Sales Order")
+            or c1 in ("Delivery Note", "GST Sales", "Credit Note", "Sales Return")
+        )
+        is_numeric_ordered = pd.notna(ordered_val) and isinstance(ordered_val, (int, float, np.number))
+
+        # Master Order Line (note: in 'Sales Orders Cleared:', Balance/Pending is NaN -> 0.0)
+        if not is_sub_voucher and is_numeric_ordered and party_val != "":
             if current_order is not None:
                 records.append(current_order)
 
-            order_date = pd.to_datetime(col0, errors='coerce')
-            due_date = pd.to_datetime(col7, errors='coerce') if pd.notna(col7) else pd.NaT
-            overdue_match = re.search(r'(\d+)', col8)
-            overdue_days = int(overdue_match.group(1)) if overdue_match else 0
+            order_date = pd.to_datetime(c0, errors='coerce')
+            due_date = pd.to_datetime(due_val, errors='coerce') if pd.notna(due_val) else pd.NaT
+
+            overdue_days = 0
+            if col_map["overdue"] is not None and pd.notna(row[col_map["overdue"]]):
+                overdue_match = re.search(r'(\d+)', str(row[col_map["overdue"]]))
+                overdue_days = int(overdue_match.group(1)) if overdue_match else 0
+
+            ordered_qty = float(ordered_val)
+            pending_qty = float(pending_val) if pd.notna(pending_val) else 0.0
 
             current_order = {
-                "Line_ID": len(records) + 1,
+                "Section": current_section,
                 "Order Date": order_date,
-                "PO / Order Ref": col1,
-                "SO Number": "",
-                "Party Name": col3,
-                "Item Name": str(col4).strip(),
-                "Ordered Qty": float(col5),
-                "Pending Qty": float(col6),
+                "PO / Order Ref": c1,
+                "SO Number": c1 if c1.startswith("SO/") else "",
+                "Party Name": party_val,
+                "Item Name": str(item_val).strip() if pd.notna(item_val) else "",
+                "Ordered Qty": ordered_qty,
+                "Pending Qty": pending_qty,
                 "Due Date": due_date,
                 "Report Overdue Days": overdue_days,
                 "Dispatches": []
             }
-        elif current_order is not None:
-            sub_date = pd.to_datetime(col0, errors='coerce') if pd.notna(col0) else pd.NaT
-            if "Sales Order" in col1:
-                current_order["SO Number"] = col3
-            elif col1 == "GST Sales":
-                disp_date = pd.to_datetime(col2, errors='coerce') if pd.notna(col2) else sub_date
-                qty = abs(float(col4)) if pd.notna(col4) else 0.0
+        elif not is_sub_voucher and not is_numeric_ordered:
+            # Close previous order if Tally emitted a blank/corrupt line without Ordered Qty
+            if current_order is not None:
+                records.append(current_order)
+                current_order = None
+        elif current_order is not None and is_sub_voucher:
+            sub_date = pd.to_datetime(c0, errors='coerce') if pd.notna(c0) else pd.NaT
+            if c1.startswith("Sales Order"):
+                if party_val:
+                    current_order["SO Number"] = party_val
+            elif c1 == "GST Sales":
+                disp_date = (
+                    pd.to_datetime(row[col_map["disp_date"]], errors='coerce')
+                    if col_map["disp_date"] is not None and pd.notna(row[col_map["disp_date"]])
+                    else sub_date
+                )
+                qty = abs(float(item_val)) if pd.notna(item_val) and isinstance(item_val, (int, float, np.number)) else 0.0
                 current_order["Dispatches"].append({
                     "date": disp_date,
                     "qty": qty,
-                    "invoice": col3
+                    "invoice": party_val
                 })
+            elif c1 == "Delivery Note":
+                # In 7-col Cleared exports, Tally often places Due Date on the Delivery Note row
+                if pd.isna(current_order["Due Date"]) and pd.notna(due_val):
+                    cand_due = pd.to_datetime(due_val, errors='coerce')
+                    if pd.notna(cand_due):
+                        current_order["Due Date"] = cand_due
 
     if current_order is not None:
         records.append(current_order)
+
+    # Deduplicate overlapping pasted export blocks while preserving distinct lines
+    seen_keys = {}
+    deduped_records = []
+    for r in records:
+        disp_sig = tuple((str(d["date"]), d["invoice"], d["qty"]) for d in r["Dispatches"])
+        dedup_key = (
+            str(r["Order Date"]),
+            r["PO / Order Ref"],
+            r["SO Number"],
+            r["Party Name"],
+            r["Item Name"],
+            r["Ordered Qty"],
+            disp_sig
+        )
+        if dedup_key in seen_keys:
+            existing_idx = seen_keys[dedup_key]
+            if pd.isna(deduped_records[existing_idx]["Due Date"]) and pd.notna(r["Due Date"]):
+                deduped_records[existing_idx]["Due Date"] = r["Due Date"]
+            continue
+        seen_keys[dedup_key] = len(deduped_records)
+        deduped_records.append(r)
 
     # Flatten into Order-Level & Dispatch-Level DataFrames
     order_rows = []
     dispatch_rows = []
 
-    for r in records:
+    for line_idx, r in enumerate(deduped_records, start=1):
         dispatches = sorted(r["Dispatches"], key=lambda x: x["date"]) if r["Dispatches"] else []
         dispatched_qty = sum(d["qty"] for d in dispatches)
         fill_pct = (dispatched_qty / r["Ordered Qty"] * 100) if r["Ordered Qty"] > 0 else 0.0
@@ -129,9 +209,12 @@ def parse_sales_order_book(uploaded_file):
         days_to_first_partial = (first_disp_date - r["Order Date"]).days if pd.notna(first_disp_date) and pd.notna(r["Order Date"]) else np.nan
         days_to_latest_dispatch = (last_disp_date - r["Order Date"]).days if pd.notna(last_disp_date) and pd.notna(r["Order Date"]) else np.nan
 
-        if r["Pending Qty"] == 0:
+        if r["Pending Qty"] == 0 and dispatched_qty > 0:
             status = "Completed"
             days_to_complete = days_to_latest_dispatch
+        elif r["Pending Qty"] == 0 and dispatched_qty == 0:
+            status = "Pre-Closed / Cancelled"
+            days_to_complete = np.nan
         elif dispatched_qty > 0:
             status = "Partially Delivered"
             days_to_complete = np.nan
@@ -143,7 +226,8 @@ def parse_sales_order_book(uploaded_file):
         account_tag = "PLA" if "pla " in party_lower or party_lower.startswith("pla") else ("PA" if "pa " in party_lower or party_lower.startswith("pa") else "Standard")
 
         order_rows.append({
-            "Line_ID": r["Line_ID"],
+            "Line_ID": line_idx,
+            "Section": r["Section"],
             "Order Date": r["Order Date"],
             "SO Number": r["SO Number"] if r["SO Number"] else r["PO / Order Ref"],
             "PO / Order Ref": r["PO / Order Ref"],
@@ -170,7 +254,7 @@ def parse_sales_order_book(uploaded_file):
             cum_qty += d["qty"]
             tranche_days = (d["date"] - r["Order Date"]).days if pd.notna(d["date"]) and pd.notna(r["Order Date"]) else np.nan
             dispatch_rows.append({
-                "Line_ID": r["Line_ID"],
+                "Line_ID": line_idx,
                 "SO Number": r["SO Number"] if r["SO Number"] else r["PO / Order Ref"],
                 "PO / Order Ref": r["PO / Order Ref"],
                 "Party Name": r["Party Name"],
@@ -185,7 +269,10 @@ def parse_sales_order_book(uploaded_file):
                 "Ordered Qty": r["Ordered Qty"],
                 "Cumulative Fill %": round((cum_qty / r["Ordered Qty"] * 100), 1) if r["Ordered Qty"] > 0 else 0.0,
                 "Days from Order to Dispatch": tranche_days,
-                "On-Time vs Due Date": "On-Time" if (pd.notna(r["Due Date"]) and d["date"] <= r["Due Date"]) else "Late"
+                "On-Time vs Due Date": (
+                    "No Due Date" if pd.isna(r["Due Date"])
+                    else ("On-Time" if d["date"] <= r["Due Date"] else "Late")
+                )
             })
 
     return pd.DataFrame(order_rows), pd.DataFrame(dispatch_rows)
@@ -197,10 +284,7 @@ def parse_custom_breakpoints(raw_str):
     parts = [p.strip() for p in raw_str.split(",") if p.strip() != ""]
     if not parts:
         return None
-    try:
-        nums = sorted(set(int(p) for p in parts))
-    except ValueError:
-        return None
+    nums = sorted(set(int(p) for p in parts))
     if any(n < 0 for n in nums):
         return None
     if nums[0] != 0:
@@ -210,12 +294,14 @@ def parse_custom_breakpoints(raw_str):
     return nums
 
 def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval", window_size=7, custom_breaks=None):
-    valid_orders = df_orders.dropna(subset=["Order Date"]).copy()
+    # Exclude Pre-Closed / Cancelled orders (0 dispatches & 0 pending) from open backlog aging
+    valid_orders = df_orders[
+        df_orders["Order Date"].notna() & (df_orders["Status"] != "Pre-Closed / Cancelled")
+    ].copy()
     if valid_orders.empty:
         return pd.DataFrame(), []
 
     start_date = valid_orders["Order Date"].min()
-    # Infer report snapshot date from Due Date + Report Overdue Days, or max available date
     inferred_as_of = (valid_orders["Due Date"] + pd.to_timedelta(valid_orders["Report Overdue Days"], unit="D")).max()
     candidate_ends = [valid_orders["Order Date"].max(), valid_orders["Due Date"].max(), inferred_as_of]
     if not df_dispatches.empty:
@@ -224,15 +310,12 @@ def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval",
 
     all_dates = pd.date_range(start=start_date, end=end_date, freq="D")
 
-    # Pre-group dispatches by Line_ID for fast lookup
     disp_by_line = {}
     if not df_dispatches.empty:
         for line_id, grp in df_dispatches.groupby("Line_ID"):
             disp_by_line[line_id] = list(zip(grp["Dispatch Date"].values, grp["Dispatched Qty"].values))
 
     if mode == "Custom Breakpoints" and custom_breaks and len(custom_breaks) >= 2:
-        # Example: custom_breaks = [0, 6, 10, 12, 15]
-        # Buckets: "0-6 Days", "7-10 Days", "11-12 Days", "13-15 Days", "> 15 Days"
         bucket_labels = []
         bounds = []
         for i in range(len(custom_breaks) - 1):
@@ -250,7 +333,6 @@ def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval",
                     return lbl
             return overflow_lbl
     else:
-        # Fixed Interval mode (e.g., 6 -> 0-6 Days, 7-12 Days, 13-18 Days, ...)
         max_possible_age = max(0, (end_date - start_date).days)
         num_buckets = (max_possible_age // window_size) + 1
         bucket_labels = []
@@ -294,7 +376,6 @@ def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval",
             })
 
     df_aging = pd.DataFrame(daily_records)
-    # Keep only buckets that have > 0 pending units at least once so the legend stays clean
     active_buckets = [
         lbl for lbl in bucket_labels
         if df_aging[df_aging["Pending Window"] == lbl]["Pending Qty"].sum() > 0
@@ -306,7 +387,7 @@ def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval",
 # Main UI
 # ------------------------------------------------
 st.title("📦 Sales Order Book & Delivery Lead Time Diagnostics")
-st.write("Upload a Tally Sales Order Outstanding / Order Book export to track Party Accounts (PAs / PLAs), SKU-wise order books, payment due schedules, pending order aging, and delivery durations.")
+st.write("Upload a Tally Sales Order Book export (Outstanding, Cleared, or Combined) to track Party Accounts, SKU-wise order books, payment due schedules, pending order aging, and delivery durations.")
 
 uploaded_file = st.file_uploader("Upload Sales Order Book (Excel or CSV)", type=["xlsx", "xls", "csv"])
 
@@ -322,7 +403,10 @@ if uploaded_file is not None:
         # Sidebar Filters
         # ------------------------------------------------
         st.sidebar.header("Filter Order Book")
-        
+
+        sections = ["All Sections"] + sorted(df_orders["Section"].unique().tolist())
+        selected_section = st.sidebar.selectbox("Tally Export Section", sections)
+
         parties = ["All Parties"] + sorted(df_orders["Party Name"].unique().tolist())
         selected_party = st.sidebar.selectbox("Party Name (Customer / PA / PLA)", parties)
 
@@ -334,6 +418,8 @@ if uploaded_file is not None:
 
         # Apply Filters
         filtered_orders = df_orders.copy()
+        if selected_section != "All Sections":
+            filtered_orders = filtered_orders[filtered_orders["Section"] == selected_section]
         if selected_party != "All Parties":
             filtered_orders = filtered_orders[filtered_orders["Party Name"] == selected_party]
         if selected_status != "All Statuses":
@@ -359,6 +445,7 @@ if uploaded_file is not None:
         completed_count = (filtered_orders["Status"] == "Completed").sum()
         partial_count = (filtered_orders["Status"] == "Partially Delivered").sum()
         unfulfilled_count = (filtered_orders["Status"] == "Unfulfilled (Pending)").sum()
+        preclosed_count = (filtered_orders["Status"] == "Pre-Closed / Cancelled").sum()
 
         avg_days_first_partial = filtered_orders["Days to 1st Partial Delivery"].mean()
         avg_days_latest_disp = filtered_orders["Days to Latest Dispatch"].mean()
@@ -371,11 +458,12 @@ if uploaded_file is not None:
         k4.metric("Avg Days to Latest Dispatch", f"{round(avg_days_latest_disp, 1)} d" if pd.notna(avg_days_latest_disp) else "N/A")
         k5.metric("Avg Days to Complete", f"{round(avg_days_complete, 1)} d" if pd.notna(avg_days_complete) else "0 Completed")
 
-        s1, s2, s3, s4 = st.columns(4)
+        s1, s2, s3, s4, s5 = st.columns(5)
         s1.metric("Completed Orders", completed_count)
-        s2.metric("Partially Delivered Orders", partial_count)
-        s3.metric("Unfulfilled (0% Dispatched)", unfulfilled_count)
-        s4.metric("Distinct SKUs in Book", filtered_orders["Item Name"].nunique())
+        s2.metric("Partially Delivered", partial_count)
+        s3.metric("Unfulfilled (0% Disp)", unfulfilled_count)
+        s4.metric("Pre-Closed / Cancelled", preclosed_count)
+        s5.metric("Distinct SKUs in Book", filtered_orders["Item Name"].nunique())
 
         st.divider()
 
@@ -463,7 +551,6 @@ if uploaded_file is not None:
         )
 
         if not df_aging.empty and active_buckets:
-            # Color gradient from green (fresh) -> yellow/amber -> orange -> red/crimson (heavily aged)
             aging_colors = [
                 "#00cc96",  # Bucket 1 - Fresh Green
                 "#3399ff",  # Bucket 2 - Blue
@@ -522,7 +609,7 @@ if uploaded_file is not None:
         # Section: Order Book by SKU
         # ------------------------------------------------
         st.subheader("Order Book by SKU")
-        
+
         sku_summary = filtered_orders.groupby("Item Name", as_index=False).agg(
             Order_Lines=("SO Number", "count"),
             Distinct_Parties=("Party Name", "nunique"),
@@ -533,7 +620,7 @@ if uploaded_file is not None:
             Latest_Due_Date=("Due Date", "max"),
             Avg_Days_to_1st_Partial=("Days to 1st Partial Delivery", "mean"),
             Avg_Days_to_Complete=("Days to Complete Delivery", "mean")
-        ).sort_values(by="Total_Pending_Qty", ascending=False)
+        ).sort_values(by=["Total_Pending_Qty", "Total_Ordered_Qty"], ascending=[False, False])
 
         sku_summary["Fill Rate %"] = np.where(
             sku_summary["Total_Ordered_Qty"] > 0,
@@ -543,26 +630,33 @@ if uploaded_file is not None:
         sku_summary["Avg_Days_to_1st_Partial"] = sku_summary["Avg_Days_to_1st_Partial"].round(1)
         sku_summary["Avg_Days_to_Complete"] = sku_summary["Avg_Days_to_Complete"].round(1)
 
-        # Horizontal stacked bar chart of Dispatched vs Pending by SKU
+        # Show Top 30 SKUs in chart if SKU list is large so labels stay crisp
+        sku_chart_df = sku_summary.head(30)
+        chart_title_sku = (
+            f"Dispatched vs. Pending Quantity by SKU (Top {len(sku_chart_df)} of {len(sku_summary)} SKUs)"
+            if len(sku_summary) > 30
+            else "Dispatched vs. Pending Quantity by SKU"
+        )
+
         fig_sku = go.Figure()
         fig_sku.add_trace(go.Bar(
-            y=sku_summary["Item Name"],
-            x=sku_summary["Total_Dispatched_Qty"],
+            y=sku_chart_df["Item Name"],
+            x=sku_chart_df["Total_Dispatched_Qty"],
             name="Dispatched Qty",
             orientation="h",
             marker_color="#00cc96"
         ))
         fig_sku.add_trace(go.Bar(
-            y=sku_summary["Item Name"],
-            x=sku_summary["Total_Pending_Qty"],
+            y=sku_chart_df["Item Name"],
+            x=sku_chart_df["Total_Pending_Qty"],
             name="Pending Qty",
             orientation="h",
             marker_color="#3399ff"
         ))
-        sku_height = max(550, len(sku_summary) * 30 + 180)
+        sku_height = max(550, len(sku_chart_df) * 28 + 180)
         fig_sku.update_layout(
             barmode="stack",
-            title="Dispatched vs. Pending Quantity by SKU",
+            title=chart_title_sku,
             xaxis_title="Units",
             yaxis_title="SKU / Item Name",
             yaxis=dict(autorange="reversed")
@@ -581,7 +675,7 @@ if uploaded_file is not None:
         # Section: Stacked Timeline Charts (PO Date by SKU & Payment Due Date by Customer)
         # ------------------------------------------------
         st.subheader("Order Volume Timeline & Payment Due Schedule (Stacked Bar Charts)")
-        
+
         c_opt1, c_opt2 = st.columns(2)
         with c_opt1:
             qty_metric = st.radio(
@@ -617,6 +711,7 @@ if uploaded_file is not None:
                 .sum()
                 .sort_values(by="Due Date")
             )
+            due_grouped = due_grouped[due_grouped[metric] > 0]
             due_grouped["Due_Date_Str"] = due_grouped["Due Date"].dt.strftime("%Y-%m-%d")
 
             fig_c = go.Figure()
@@ -647,6 +742,7 @@ if uploaded_file is not None:
                 .sum()
                 .sort_values(by="Order Date")
             )
+            po_grouped = po_grouped[po_grouped[qty_metric] > 0]
             po_grouped["Date_Str"] = po_grouped["Order Date"].dt.strftime("%Y-%m-%d")
 
             fig_po = go.Figure()
@@ -674,14 +770,13 @@ if uploaded_file is not None:
             st.markdown(f"**Payment Due Schedule ({qty_metric} Stacked by Customer Name)**")
             fig_due = build_customer_due_chart(filtered_orders, qty_metric)
             st.plotly_chart(fig_due, use_container_width=True)
-
         else:
             fig_due = build_customer_due_chart(filtered_orders, qty_metric)
             st.plotly_chart(fig_due, use_container_width=True)
 
         with st.expander("View PO Date vs. Payment Due Date Schedule Table"):
             sched_df = filtered_orders[[
-                "Order Date", "Due Date", "PO / Order Ref", "SO Number",
+                "Section", "Order Date", "Due Date", "PO / Order Ref", "SO Number",
                 "Party Name", "Item Name", "Ordered Qty", "Dispatched Qty", "Pending Qty", "Status"
             ]].sort_values(by=["Due Date", "Order Date", "Item Name"]).copy()
             sched_df["Order Date"] = sched_df["Order Date"].dt.strftime("%Y-%m-%d").fillna("-")
@@ -695,6 +790,13 @@ if uploaded_file is not None:
         # ------------------------------------------------
         col_chart1, col_chart2 = st.columns(2)
 
+        status_color_map = {
+            "Completed": "#00cc96",
+            "Partially Delivered": "#ffa502",
+            "Unfulfilled (Pending)": "#ff6b6b",
+            "Pre-Closed / Cancelled": "#8c9eff"
+        }
+
         with col_chart1:
             st.markdown("**Order Status Breakdown**")
             status_counts = filtered_orders["Status"].value_counts().reset_index()
@@ -703,7 +805,7 @@ if uploaded_file is not None:
                 go.Bar(
                     x=status_counts["Status"],
                     y=status_counts["Count"],
-                    marker_color=["#ff6b6b" if s == "Unfulfilled (Pending)" else ("#ffa502" if s == "Partially Delivered" else "#00cc96") for s in status_counts["Status"]],
+                    marker_color=[status_color_map.get(s, "#3399ff") for s in status_counts["Status"]],
                     text=status_counts["Count"],
                     textposition="auto"
                 )
@@ -713,18 +815,18 @@ if uploaded_file is not None:
             st.plotly_chart(fig_status, use_container_width=True)
 
         with col_chart2:
-            st.markdown("**Partial Dispatch Lead Time Distribution (Days from Order)**")
+            st.markdown("**Dispatch Lead Time Distribution (Days from Order)**")
             if not filtered_dispatches.empty:
                 fig_lt = go.Figure(data=[
                     go.Histogram(
                         x=filtered_dispatches["Days from Order to Dispatch"],
-                        nbinsx=15,
+                        nbinsx=20,
                         marker_color="rgba(173, 216, 230, 0.8)",
                         marker_line=dict(color="#3399ff", width=2),
                         name="Dispatch Tranches"
                     )
                 ])
-                fig_lt.update_layout(title="Days Taken for Partial Consignment Dispatches", xaxis_title="Days from Order Date", yaxis_title="Number of Dispatches")
+                fig_lt.update_layout(title="Days Taken for Consignment Dispatches", xaxis_title="Days from Order Date", yaxis_title="Number of Dispatches")
                 fig_lt = style_plotly_fig(fig_lt)
                 st.plotly_chart(fig_lt, use_container_width=True)
             else:
@@ -737,26 +839,26 @@ if uploaded_file is not None:
         # ------------------------------------------------
         tab_all, tab_partial, tab_tranches, tab_parties = st.tabs([
             "📋 All Order Lines & Duration",
-            "🚚 Partial Consignment Tracker",
+            "🚚 Partial & Completed Consignment Tracker",
             "🧾 Dispatch Tranche Log (Invoices)",
             "🏢 Customer / Party Account Summary"
         ])
 
         with tab_all:
-            st.markdown("Complete view of all extracted Sales Order lines, fulfillment percentages, and delivery durations.")
+            st.markdown("Complete view of all extracted Sales Order lines (Outstanding + Cleared), fulfillment percentages, and delivery durations.")
             display_orders = filtered_orders.drop(columns=["Line_ID"]).copy()
             for dcol in ["Order Date", "Due Date", "First Dispatch Date", "Latest Dispatch Date"]:
                 display_orders[dcol] = display_orders[dcol].dt.strftime("%Y-%m-%d").fillna("-")
             st.dataframe(display_orders, use_container_width=True, hide_index=True)
 
         with tab_partial:
-            st.markdown("Orders that have received at least one partial dispatch, showing elapsed days from Order Date to 1st Dispatch and Latest Dispatch.")
+            st.markdown("Orders that have received at least one dispatch, showing elapsed days from Order Date to 1st Dispatch and Latest/Complete Dispatch.")
             partial_df = filtered_orders[filtered_orders["Dispatch Count"] > 0].copy()
             if not partial_df.empty:
                 for dcol in ["Order Date", "Due Date", "First Dispatch Date", "Latest Dispatch Date"]:
                     partial_df[dcol] = partial_df[dcol].dt.strftime("%Y-%m-%d").fillna("-")
                 cols_partial = [
-                    "SO Number", "PO / Order Ref", "Party Name", "Item Name",
+                    "Section", "SO Number", "PO / Order Ref", "Party Name", "Item Name",
                     "Ordered Qty", "Dispatched Qty", "Pending Qty", "Fill %",
                     "Order Date", "First Dispatch Date", "Days to 1st Partial Delivery",
                     "Latest Dispatch Date", "Days to Latest Dispatch", "Days to Complete Delivery", "Status"
@@ -776,7 +878,7 @@ if uploaded_file is not None:
                 st.info("No dispatch tranches available for the selected filters.")
 
         with tab_parties:
-            st.markdown("Aggregated performance across Customer Accounts (including PLA Electro Appliances Pvt. Ltd. and all customers).")
+            st.markdown("Aggregated performance across Customer Accounts.")
             party_summary = filtered_orders.groupby("Party Name", as_index=False).agg(
                 Total_Orders=("SO Number", "count"),
                 Total_Ordered_Qty=("Ordered Qty", "sum"),
@@ -785,7 +887,7 @@ if uploaded_file is not None:
                 Avg_Days_to_1st_Partial=("Days to 1st Partial Delivery", "mean"),
                 Avg_Days_to_Latest_Dispatch=("Days to Latest Dispatch", "mean"),
                 Avg_Days_to_Complete=("Days to Complete Delivery", "mean")
-            )
+            ).sort_values(by="Total_Ordered_Qty", ascending=False)
             party_summary["Fill Rate %"] = np.where(
                 party_summary["Total_Ordered_Qty"] > 0,
                 np.round(party_summary["Total_Dispatched_Qty"] / party_summary["Total_Ordered_Qty"] * 100, 1),

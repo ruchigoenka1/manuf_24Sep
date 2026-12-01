@@ -733,7 +733,7 @@ if uploaded_file is not None:
             Latest_Due_Date=("Due Date", "max"),
             Avg_Days_to_1st_Partial=("Days to 1st Partial Delivery", "mean"),
             Avg_Days_to_Complete=("Days to Complete Delivery", "mean")
-        ).sort_values(by="Total_Pending_Qty", ascending=False)
+        ).sort_values(by=["Total_Pending_Qty", "Total_Ordered_Qty"], ascending=[False, False])
 
         sku_summary["Fill Rate %"] = np.where(
             sku_summary["Total_Ordered_Qty"] > 0,
@@ -743,31 +743,66 @@ if uploaded_file is not None:
         sku_summary["Avg_Days_to_1st_Partial"] = sku_summary["Avg_Days_to_1st_Partial"].round(1)
         sku_summary["Avg_Days_to_Complete"] = sku_summary["Avg_Days_to_Complete"].round(1)
 
+        col_sku1, col_sku2 = st.columns([1.2, 1.8])
+        with col_sku1:
+            sku_display_limit = st.selectbox(
+                "SKUs to Display in Chart",
+                ["Top 25 SKUs", "Top 50 SKUs", "All SKUs (Scrollable)"],
+                index=0,
+                key="sku_chart_limit"
+            )
+        with col_sku2:
+            sku_sort_metric = st.radio(
+                "Sort Chart By",
+                ["Pending Qty", "Ordered Qty", "Dispatched Qty"],
+                horizontal=True,
+                key="sku_chart_sort"
+            )
+
+        sort_col_map = {
+            "Pending Qty": "Total_Pending_Qty",
+            "Ordered Qty": "Total_Ordered_Qty",
+            "Dispatched Qty": "Total_Dispatched_Qty"
+        }
+        chart_sku_df = sku_summary.sort_values(by=sort_col_map[sku_sort_metric], ascending=False)
+        if sku_display_limit == "Top 25 SKUs":
+            chart_sku_df = chart_sku_df.head(25)
+        elif sku_display_limit == "Top 50 SKUs":
+            chart_sku_df = chart_sku_df.head(50)
+
         fig_sku = go.Figure()
         fig_sku.add_trace(go.Bar(
-            y=sku_summary["Item Name"],
-            x=sku_summary["Total_Dispatched_Qty"],
+            y=chart_sku_df["Item Name"],
+            x=chart_sku_df["Total_Dispatched_Qty"],
             name="Dispatched Qty",
             orientation="h",
             marker_color="#00cc96"
         ))
         fig_sku.add_trace(go.Bar(
-            y=sku_summary["Item Name"],
-            x=sku_summary["Total_Pending_Qty"],
+            y=chart_sku_df["Item Name"],
+            x=chart_sku_df["Total_Pending_Qty"],
             name="Pending Qty",
             orientation="h",
             marker_color="#3399ff"
         ))
-        sku_height = max(550, len(sku_summary) * 30 + 180)
+
+        sku_height = max(450, len(chart_sku_df) * 24 + 130)
+        fig_sku = style_plotly_fig(fig_sku, height=sku_height)
         fig_sku.update_layout(
             barmode="stack",
-            title="Dispatched vs. Pending Quantity by SKU",
+            title=f"Dispatched vs. Pending Quantity by SKU ({sku_display_limit})",
             xaxis_title="Units",
             yaxis_title="SKU / Item Name",
-            yaxis=dict(autorange="reversed")
+            yaxis=dict(autorange="reversed", tickfont=dict(size=11)),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+            margin=dict(l=20, r=20, t=70, b=50)
         )
-        fig_sku = style_plotly_fig(fig_sku, height=sku_height)
-        st.plotly_chart(fig_sku, use_container_width=True)
+
+        if sku_display_limit == "All SKUs (Scrollable)" and len(chart_sku_df) > 30:
+            with st.container(height=750):
+                st.plotly_chart(fig_sku, use_container_width=True)
+        else:
+            st.plotly_chart(fig_sku, use_container_width=True)
 
         sku_display = sku_summary.copy()
         sku_display["Earliest_Due_Date"] = sku_display["Earliest_Due_Date"].dt.strftime("%Y-%m-%d").fillna("-")

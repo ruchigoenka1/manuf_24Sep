@@ -1635,6 +1635,65 @@ if uploaded_file is not None:
             )
             st.plotly_chart(fig_sdp, use_container_width=True)
 
+            # ------------------------------------------------
+            # Selected SKU Consolidated Summary & Customer × Date Breakdown
+            # ------------------------------------------------
+            sku_orders_detail = valid_demand_orders[valid_demand_orders["Item Name"] == selected_demand_sku].copy()
+
+            if not sku_orders_detail.empty:
+                st.markdown(f"#### 📋 Consolidated Summary & Customer-Wise Order Breakdown — `{selected_demand_sku}`")
+
+                cons_ordered = sku_orders_detail["Ordered Qty"].sum()
+                cons_dispatched = sku_orders_detail["Dispatched Qty"].sum()
+                cons_pending = sku_orders_detail["Pending Qty"].sum()
+                cons_lines = len(sku_orders_detail)
+                cons_sos = sku_orders_detail["SO Number"].nunique()
+                cons_custs = sku_orders_detail["Party Name"].nunique()
+                cons_days = sku_orders_detail["Order Date"].nunique()
+
+                sc1, sc2, sc3, sc4, sc5 = st.columns(5)
+                sc1.metric("Consolidated Ordered Qty", f"{int(cons_ordered):,} units", f"{cons_lines:,} lines / {cons_sos:,} SOs")
+                sc2.metric("Consolidated Dispatched", f"{int(cons_dispatched):,} units")
+                sc3.metric("Consolidated Pending", f"{int(cons_pending):,} units")
+                sc4.metric("Active Order Days", f"{cons_days:,} days")
+                sc5.metric("Ordering Customers", f"{cons_custs:,} parties")
+
+                # Customer × Order Date Pivot Matrix with Row & Column Totals
+                sku_orders_detail["Date_Str"] = sku_orders_detail["Order Date"].dt.strftime("%Y-%m-%d")
+                matrix_val_col = "Ordered Qty" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Line_ID"
+                matrix_agg_fn = "sum" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "count"
+                total_col_label = "Total Ordered Qty" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Total Order Lines"
+
+                cust_date_matrix = sku_orders_detail.pivot_table(
+                    index="Party Name",
+                    columns="Date_Str",
+                    values=matrix_val_col,
+                    aggfunc=matrix_agg_fn,
+                    fill_value=0
+                )
+
+                date_cols_sorted = sorted(cust_date_matrix.columns.tolist())
+                cust_date_matrix = cust_date_matrix[date_cols_sorted]
+                cust_date_matrix[total_col_label] = cust_date_matrix.sum(axis=1)
+                cust_date_matrix = cust_date_matrix.sort_values(by=total_col_label, ascending=False).reset_index()
+
+                # Append Consolidated Bottom Total Row
+                total_row = {"Party Name": "TOTAL (All Customers)"}
+                for c in date_cols_sorted + [total_col_label]:
+                    total_row[c] = cust_date_matrix[c].sum()
+                cust_date_matrix = pd.concat([cust_date_matrix, pd.DataFrame([total_row])], ignore_index=True)
+
+                st.markdown(f"**Customer × Date Order Matrix ({sku_demand_chart_metric})**")
+                st.dataframe(cust_date_matrix, use_container_width=True, hide_index=True)
+
+                # Line-by-Line Chronological Order Log for Selected SKU
+                with st.expander(f"View Individual Customer Orders for `{selected_demand_sku}` ({cons_lines} lines)", expanded=False):
+                    sku_line_log = sku_orders_detail[[
+                        "Date_Str", "Party Name", "SO Number", "PO / Order Ref",
+                        "Ordered Qty", "Dispatched Qty", "Pending Qty", "Report Section", "Status"
+                    ]].rename(columns={"Date_Str": "Order Date"}).sort_values(by=["Order Date", "Party Name"])
+                    st.dataframe(sku_line_log, use_container_width=True, hide_index=True)
+
         st.divider()
 
         # ------------------------------------------------

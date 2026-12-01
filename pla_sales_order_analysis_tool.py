@@ -817,7 +817,7 @@ if uploaded_file is not None:
 
                     return agg_df
 
-                # 1. SKU-Wise On-Time Clearance Bar Graph
+                # 1. SKU-Wise On-Time Clearance Bar Graph (with Cleared Volume)
                 sku_ot_df = prepare_ot_summary(valid_sla_orders, "Item Name")
                 fig_sku_ot = go.Figure()
                 fig_sku_ot.add_trace(go.Bar(
@@ -827,8 +827,13 @@ if uploaded_file is not None:
                     name=f"On-Time % (≤ {int(target_dispatch_days)}d)",
                     marker_color="#00cc96",
                     text=[
-                        f"{pct:.1f}% ({int(ot)}/{int(tot)})"
-                        for pct, ot, tot in zip(sku_ot_df["On_Time_%"], sku_ot_df["On_Time_Orders"], sku_ot_df["Total_Cleared_Orders"])
+                        f"{pct:.1f}% ({int(ot)}/{int(tot)} | {int(vol):,} units)"
+                        for pct, ot, tot, vol in zip(
+                            sku_ot_df["On_Time_%"],
+                            sku_ot_df["On_Time_Orders"],
+                            sku_ot_df["Total_Cleared_Orders"],
+                            sku_ot_df["Cleared_Units"]
+                        )
                     ],
                     textposition="outside",
                     cliponaxis=False,
@@ -836,21 +841,23 @@ if uploaded_file is not None:
                         "<b>SKU:</b> %{y}<br>"
                         "<b>On-Time Clearance:</b> %{x:.1f}%<br>"
                         "<b>On-Time / Total Orders:</b> %{customdata[0]} / %{customdata[1]}<br>"
-                        "<b>Avg Cycle Days:</b> %{customdata[2]} d<extra></extra>"
+                        "<b>Cleared Volume:</b> %{customdata[2]:,.0f} units<br>"
+                        "<b>Avg Cycle Days:</b> %{customdata[3]} d<extra></extra>"
                     ),
                     customdata=np.stack([
                         sku_ot_df["On_Time_Orders"],
                         sku_ot_df["Total_Cleared_Orders"],
+                        sku_ot_df["Cleared_Units"],
                         sku_ot_df["Avg_Cycle_Days"]
                     ], axis=-1)
                 ))
                 sku_ot_height = max(420, len(sku_ot_df) * 26 + 130)
                 fig_sku_ot = style_plotly_fig(fig_sku_ot, height=sku_ot_height)
                 fig_sku_ot.update_layout(
-                    title=f"SKU-Wise On-Time Clearance % (Target ≤ {int(target_dispatch_days)} Days)",
+                    title=f"SKU-Wise On-Time Clearance % & Cleared Volume (Target ≤ {int(target_dispatch_days)} Days)",
                     xaxis_title="On-Time Clearance %",
                     yaxis_title="SKU / Item Name",
-                    xaxis=dict(range=[0, 118]),
+                    xaxis=dict(range=[0, 132]),
                     yaxis=dict(autorange="reversed", tickfont=dict(size=11)),
                     showlegend=False,
                     margin=dict(l=20, r=40, t=70, b=50)
@@ -861,7 +868,7 @@ if uploaded_file is not None:
                 else:
                     st.plotly_chart(fig_sku_ot, use_container_width=True)
 
-                # 2. Party-Wise On-Time Clearance Bar Graph
+                # 2. Party-Wise On-Time Clearance Bar Graph (with Cleared Volume)
                 party_ot_df = prepare_ot_summary(valid_sla_orders, "Party Name")
                 fig_party_ot = go.Figure()
                 fig_party_ot.add_trace(go.Bar(
@@ -871,8 +878,13 @@ if uploaded_file is not None:
                     name=f"On-Time % (≤ {int(target_dispatch_days)}d)",
                     marker_color="#3399ff",
                     text=[
-                        f"{pct:.1f}% ({int(ot)}/{int(tot)})"
-                        for pct, ot, tot in zip(party_ot_df["On_Time_%"], party_ot_df["On_Time_Orders"], party_ot_df["Total_Cleared_Orders"])
+                        f"{pct:.1f}% ({int(ot)}/{int(tot)} | {int(vol):,} units)"
+                        for pct, ot, tot, vol in zip(
+                            party_ot_df["On_Time_%"],
+                            party_ot_df["On_Time_Orders"],
+                            party_ot_df["Total_Cleared_Orders"],
+                            party_ot_df["Cleared_Units"]
+                        )
                     ],
                     textposition="outside",
                     cliponaxis=False,
@@ -880,21 +892,23 @@ if uploaded_file is not None:
                         "<b>Party:</b> %{y}<br>"
                         "<b>On-Time Clearance:</b> %{x:.1f}%<br>"
                         "<b>On-Time / Total Orders:</b> %{customdata[0]} / %{customdata[1]}<br>"
-                        "<b>Avg Cycle Days:</b> %{customdata[2]} d<extra></extra>"
+                        "<b>Cleared Volume:</b> %{customdata[2]:,.0f} units<br>"
+                        "<b>Avg Cycle Days:</b> %{customdata[3]} d<extra></extra>"
                     ),
                     customdata=np.stack([
                         party_ot_df["On_Time_Orders"],
                         party_ot_df["Total_Cleared_Orders"],
+                        party_ot_df["Cleared_Units"],
                         party_ot_df["Avg_Cycle_Days"]
                     ], axis=-1)
                 ))
                 party_ot_height = max(420, len(party_ot_df) * 26 + 130)
                 fig_party_ot = style_plotly_fig(fig_party_ot, height=party_ot_height)
                 fig_party_ot.update_layout(
-                    title=f"Party-Wise On-Time Clearance % (Target ≤ {int(target_dispatch_days)} Days)",
+                    title=f"Party-Wise On-Time Clearance % & Cleared Volume (Target ≤ {int(target_dispatch_days)} Days)",
                     xaxis_title="On-Time Clearance %",
                     yaxis_title="Party Name",
-                    xaxis=dict(range=[0, 118]),
+                    xaxis=dict(range=[0, 132]),
                     yaxis=dict(autorange="reversed", tickfont=dict(size=11)),
                     showlegend=False,
                     margin=dict(l=20, r=40, t=70, b=50)

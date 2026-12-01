@@ -53,7 +53,6 @@ def parse_sales_order_book(uploaded_file):
         if c0 == "Date" and (c1 == "Order Number" or (c1 == "Order" and c2 == "Party's Name")):
             header_idx = idx
             is_compact_format = (c2 == "Party's Name")
-            # Detect optional Value / Amount column if present in export
             for c_i in range(len(row)):
                 cell_txt = str(row[c_i]).strip().lower() if pd.notna(row[c_i]) else ""
                 if any(k in cell_txt for k in ["value", "amount", "total"]):
@@ -422,7 +421,7 @@ def compute_daily_pending_aging(df_orders, df_dispatches, mode="Fixed Interval",
 # Main UI
 # ------------------------------------------------
 st.title("📦 Sales Order Book & Delivery Lead Time Diagnostics")
-st.write("Upload a Tally Sales Order export (with `Sales Orders Outstanding` and/or `Sales Orders Cleared`) to track pending backlogs, completed order cycle times, SKU-wise order books, customer concentration, party demand patterns, and pending order aging.")
+st.write("Upload a Tally Sales Order export (with `Sales Orders Outstanding` and/or `Sales Orders Cleared`) to track pending backlogs, completed order cycle times, SKU & customer concentration, demand patterns, and pending order aging.")
 
 uploaded_file = st.file_uploader("Upload Sales Order Book (Excel or CSV)", type=["xlsx", "xls", "csv"])
 
@@ -497,6 +496,8 @@ if uploaded_file is not None:
         if not filtered_dispatches.empty:
             valid_line_ids = filtered_orders["Line_ID"].unique()
             filtered_dispatches = filtered_dispatches[filtered_dispatches["Line_ID"].isin(valid_line_ids)]
+
+        has_value_col = ("Order Value" in filtered_orders.columns) and filtered_orders["Order Value"].notna().any()
 
         # ------------------------------------------------
         # Top-Level KPIs
@@ -832,7 +833,7 @@ if uploaded_file is not None:
 
                     return agg_df
 
-                # 1. SKU-Wise On-Time Clearance Bar Graph
+                # 1. SKU-Wise On-Time Clearance Bar Graph (with Cleared Volume)
                 sku_ot_df = prepare_ot_summary(valid_sla_orders, "Item Name")
                 fig_sku_ot = go.Figure()
                 fig_sku_ot.add_trace(go.Bar(
@@ -883,7 +884,7 @@ if uploaded_file is not None:
                 else:
                     st.plotly_chart(fig_sku_ot, use_container_width=True)
 
-                # 2. Party-Wise On-Time Clearance Bar Graph
+                # 2. Party-Wise On-Time Clearance Bar Graph (with Cleared Volume)
                 party_ot_df = prepare_ot_summary(valid_sla_orders, "Party Name")
                 fig_party_ot = go.Figure()
                 fig_party_ot.add_trace(go.Bar(
@@ -963,8 +964,6 @@ if uploaded_file is not None:
         # ------------------------------------------------
         st.subheader("🏆 Top Customer Contribution & Concentration Analysis")
 
-        has_value_col = ("Order Value" in filtered_orders.columns) and filtered_orders["Order Value"].notna().any()
-
         c_top1, c_top2, c_top3, c_top4 = st.columns([1.2, 1.3, 1.1, 1.1])
         with c_top1:
             contrib_metric_choice = st.radio(
@@ -1035,7 +1034,6 @@ if uploaded_file is not None:
                 n_selected = min(int(top_x_input), len(cust_contrib))
                 top_cust_df = cust_contrib.head(n_selected).copy()
             else:
-                # Include all customers needed to reach or cross target_share_pct
                 below_target = cust_contrib[cust_contrib["Cum_Share_%"] < float(target_share_pct)]
                 n_selected = min(len(below_target) + 1, len(cust_contrib))
                 top_cust_df = cust_contrib.head(n_selected).copy()
@@ -1054,7 +1052,6 @@ if uploaded_file is not None:
             col_pie, col_bar = st.columns([1.0, 1.4])
 
             with col_pie:
-                # Pie / Donut Chart: Top X Customers vs Rest of Book (or Individual Top slices if <= 10)
                 if len(top_cust_df) <= 10:
                     pie_labels = top_cust_df["Party Name"].tolist() + ([f"Others ({len(others_df)} Parties)"] if len(others_df) > 0 else [])
                     pie_values = top_cust_df["Metric_Total"].tolist() + ([others_sum] if len(others_df) > 0 else [])
@@ -1086,7 +1083,6 @@ if uploaded_file is not None:
                 st.plotly_chart(fig_pie, use_container_width=True)
 
             with col_bar:
-                # Bar + Cumulative Pareto Curve for Top Selected Customers
                 fig_pareto = go.Figure()
                 fig_pareto.add_trace(go.Bar(
                     x=top_cust_df["Party Name"],
@@ -1143,7 +1139,7 @@ if uploaded_file is not None:
                 )
                 st.plotly_chart(fig_pareto, use_container_width=True)
 
-            with st.expander(f"📋 View Top {len(top_cust_df)} Customers Contribution List", expanded=True):
+            with st.expander(f"📋 View Top {len(top_cust_df)} Customers Contribution List", expanded=False):
                 top_list_disp = top_cust_df[[
                     "Rank", "Party Name", "Ordered_Units", "Dispatched_Units", "Pending_Units",
                     "Share_%", "Cum_Share_%", "Unique_SOs", "Order_Lines", "Distinct_SKUs"
@@ -1173,7 +1169,6 @@ if uploaded_file is not None:
                 f"Analyzes customer ordering frequency, daily peak demand, batch sizes, and demand volatility across the **{total_calendar_days}-day** order window (`{min_o_date.strftime('%Y-%m-%d')}` to `{max_o_date.strftime('%Y-%m-%d')}`)."
             )
 
-            # Party-level overall metrics
             p_base = valid_demand_orders.groupby("Party Name", as_index=False).agg(
                 Unique_SOs=("SO Number", "nunique"),
                 Order_Lines=("Line_ID", "count"),
@@ -1186,7 +1181,6 @@ if uploaded_file is not None:
                 Last_Order_Date=("Order Date", "max")
             )
 
-            # Party-level daily aggregates (to capture peak day & active-day averages)
             p_daily = valid_demand_orders.groupby(["Party Name", "Order Date"], as_index=False).agg(
                 Daily_Qty=("Ordered Qty", "sum"),
                 Daily_Lines=("Line_ID", "count"),
@@ -1231,7 +1225,6 @@ if uploaded_file is not None:
 
             st.dataframe(demand_table_show, use_container_width=True, hide_index=True)
 
-            # Party-Specific Daily Order Pattern Drilldown Chart
             col_dp1, col_dp2 = st.columns([1.6, 1.4])
             with col_dp1:
                 selected_demand_party = st.selectbox(
@@ -1291,6 +1284,356 @@ if uploaded_file is not None:
             st.plotly_chart(fig_dp, use_container_width=True)
         else:
             st.info("No dated orders available to compute party-wise demand patterns.")
+
+        st.divider()
+
+        # ------------------------------------------------
+        # Section: Top-X SKU Contribution & Pareto Analysis
+        # ------------------------------------------------
+        st.subheader("🥇 Top SKU Contribution & Pareto Analysis")
+
+        c_skutop1, c_skutop2, c_skutop3, c_skutop4 = st.columns([1.2, 1.3, 1.1, 1.1])
+        with c_skutop1:
+            sku_contrib_basis = st.radio(
+                "SKU Contribution Basis",
+                ["Quantity (Ordered Units)", "Value (Order Amount)"],
+                horizontal=False,
+                key="top_sku_metric_basis"
+            )
+        with c_skutop2:
+            sku_selection_rule = st.radio(
+                "SKU Selection Method",
+                ["Top X SKUs (Count)", "Target Cumulative % Share"],
+                horizontal=False,
+                key="top_sku_selection_rule"
+            )
+        with c_skutop3:
+            top_x_sku_input = st.number_input(
+                "Top X SKUs (e.g., 20)",
+                min_value=1,
+                max_value=1000,
+                value=20,
+                step=1,
+                key="top_x_skus_input"
+            )
+        with c_skutop4:
+            target_sku_share_pct = st.number_input(
+                "Target SKU Cumulative % Share",
+                min_value=1.0,
+                max_value=100.0,
+                value=80.0,
+                step=5.0,
+                key="top_sku_target_pct_input"
+            )
+
+        if sku_contrib_basis == "Value (Order Amount)" and not has_value_col:
+            active_sku_col = "Ordered Qty"
+            active_sku_label = "Ordered Qty (Units)"
+        elif sku_contrib_basis == "Value (Order Amount)":
+            active_sku_col = "Order Value"
+            active_sku_label = "Order Value"
+        else:
+            active_sku_col = "Ordered Qty"
+            active_sku_label = "Ordered Qty (Units)"
+
+        sku_contrib = (
+            filtered_orders.groupby("Item Name", as_index=False)
+            .agg(
+                Metric_Total=(active_sku_col, "sum"),
+                Ordered_Units=("Ordered Qty", "sum"),
+                Dispatched_Units=("Dispatched Qty", "sum"),
+                Pending_Units=("Pending Qty", "sum"),
+                Unique_SOs=("SO Number", "nunique"),
+                Order_Lines=("Line_ID", "count"),
+                Distinct_Customers=("Party Name", "nunique")
+            )
+            .sort_values(by=["Metric_Total", "Order_Lines"], ascending=[False, False])
+            .reset_index(drop=True)
+        )
+
+        grand_total_sku_metric = sku_contrib["Metric_Total"].sum()
+        if not sku_contrib.empty and grand_total_sku_metric > 0:
+            sku_contrib["Rank"] = np.arange(1, len(sku_contrib) + 1)
+            sku_contrib["Share_%"] = sku_contrib["Metric_Total"] / grand_total_sku_metric * 100
+            sku_contrib["Cum_Share_%"] = sku_contrib["Share_%"].cumsum()
+
+            if sku_selection_rule == "Top X SKUs (Count)":
+                n_sku_sel = min(int(top_x_sku_input), len(sku_contrib))
+                top_sku_df = sku_contrib.head(n_sku_sel).copy()
+            else:
+                below_sku_target = sku_contrib[sku_contrib["Cum_Share_%"] < float(target_sku_share_pct)]
+                n_sku_sel = min(len(below_sku_target) + 1, len(sku_contrib))
+                top_sku_df = sku_contrib.head(n_sku_sel).copy()
+
+            other_skus_df = sku_contrib.iloc[n_sku_sel:].copy()
+            top_sku_sum = top_sku_df["Metric_Total"].sum()
+            other_sku_sum = other_skus_df["Metric_Total"].sum()
+            top_sku_share_achieved = (top_sku_sum / grand_total_sku_metric * 100) if grand_total_sku_metric > 0 else 0.0
+
+            ms1, ms2, ms3, ms4 = st.columns(4)
+            ms1.metric("Selected Top SKUs", f"{len(top_sku_df):,} / {len(sku_contrib):,}")
+            ms2.metric(f"Top {len(top_sku_df)} {active_sku_label}", f"{top_sku_sum:,.0f}")
+            ms3.metric("Combined SKU Contribution %", f"{top_sku_share_achieved:.1f}%")
+            ms4.metric(f"Remaining {len(other_skus_df):,} SKUs", f"{other_sku_sum:,.0f} ({100 - top_sku_share_achieved:.1f}%)")
+
+            col_skupie, col_skubar = st.columns([1.0, 1.4])
+
+            with col_skupie:
+                if len(top_sku_df) <= 10:
+                    sku_pie_labels = top_sku_df["Item Name"].tolist() + ([f"Others ({len(other_skus_df)} SKUs)"] if len(other_skus_df) > 0 else [])
+                    sku_pie_values = top_sku_df["Metric_Total"].tolist() + ([other_sku_sum] if len(other_skus_df) > 0 else [])
+                else:
+                    sku_pie_labels = [f"Top {len(top_sku_df)} SKUs", f"Remaining {len(other_skus_df)} SKUs"]
+                    sku_pie_values = [top_sku_sum, other_sku_sum]
+
+                fig_sku_pie = go.Figure(data=[
+                    go.Pie(
+                        labels=sku_pie_labels,
+                        values=sku_pie_values,
+                        hole=0.42,
+                        textinfo="percent+label",
+                        textposition="inside",
+                        insidetextorientation="radial",
+                        marker=dict(
+                            colors=px.colors.qualitative.Bold + px.colors.qualitative.Set2,
+                            line=dict(color="#0E1117", width=1.5)
+                        ),
+                        hovertemplate="<b>%{label}</b><br>" + f"{active_sku_label}: " + "%{value:,.0f}<br>Share: %{percent}<extra></extra>"
+                    )
+                ])
+                fig_sku_pie = style_plotly_fig(fig_sku_pie, height=500)
+                fig_sku_pie.update_layout(
+                    title=f"SKU Split: Top {len(top_sku_df)} SKUs vs. Others",
+                    showlegend=False,
+                    margin=dict(l=20, r=20, t=70, b=30)
+                )
+                st.plotly_chart(fig_sku_pie, use_container_width=True)
+
+            with col_skubar:
+                fig_sku_pareto = go.Figure()
+                fig_sku_pareto.add_trace(go.Bar(
+                    x=top_sku_df["Item Name"],
+                    y=top_sku_df["Metric_Total"],
+                    name=active_sku_label,
+                    marker_color="#00cc96",
+                    text=[f"{s:.1f}%" for s in top_sku_df["Share_%"]],
+                    textposition="outside",
+                    cliponaxis=False,
+                    hovertemplate=(
+                        "<b>Rank #%{customdata[0]}:</b> %{x}<br>"
+                        f"<b>{active_sku_label}:</b> " + "%{y:,.0f}<br>"
+                        "<b>Share:</b> %{customdata[1]:.2f}%<br>"
+                        "<b>Cumulative Share:</b> %{customdata[2]:.2f}%<extra></extra>"
+                    ),
+                    customdata=np.stack([
+                        top_sku_df["Rank"],
+                        top_sku_df["Share_%"],
+                        top_sku_df["Cum_Share_%"]
+                    ], axis=-1)
+                ))
+                fig_sku_pareto.add_trace(go.Scatter(
+                    x=top_sku_df["Item Name"],
+                    y=top_sku_df["Cum_Share_%"],
+                    name="Cumulative Share %",
+                    yaxis="y2",
+                    mode="lines+markers",
+                    line=dict(color="#ff9f1c", width=2.5),
+                    marker=dict(size=6, color="#ff9f1c")
+                ))
+                fig_sku_pareto = style_plotly_fig(fig_sku_pareto, height=500)
+                fig_sku_pareto.update_layout(
+                    title=f"Top {len(top_sku_df)} SKUs — Volume & Cumulative Share %",
+                    xaxis_title="SKU / Item Name",
+                    yaxis=dict(title=active_sku_label, rangemode="tozero", gridcolor="#2b2b2b"),
+                    yaxis2=dict(
+                        title="Cumulative %",
+                        overlaying="y",
+                        side="right",
+                        range=[0, 108],
+                        showgrid=False,
+                        color="#ff9f1c"
+                    ),
+                    xaxis=dict(
+                        type="category",
+                        categoryorder="array",
+                        categoryarray=top_sku_df["Item Name"].tolist(),
+                        tickangle=-45,
+                        tickfont=dict(size=10),
+                        automargin=True
+                    ),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+                    margin=dict(l=20, r=40, t=75, b=140)
+                )
+                st.plotly_chart(fig_sku_pareto, use_container_width=True)
+
+            with st.expander(f"📋 View Top {len(top_sku_df)} SKUs Contribution List", expanded=False):
+                top_sku_list_disp = top_sku_df[[
+                    "Rank", "Item Name", "Ordered_Units", "Dispatched_Units", "Pending_Units",
+                    "Share_%", "Cum_Share_%", "Unique_SOs", "Order_Lines", "Distinct_Customers"
+                ]].copy()
+                if active_sku_col == "Order Value":
+                    top_sku_list_disp.insert(2, "Order Value", top_sku_df["Metric_Total"].round(2))
+                top_sku_list_disp["Share_%"] = top_sku_list_disp["Share_%"].round(2)
+                top_sku_list_disp["Cum_Share_%"] = top_sku_list_disp["Cum_Share_%"].round(2)
+                st.dataframe(top_sku_list_disp, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        # ------------------------------------------------
+        # Section: SKU-Wise Demand Pattern, Cadence & Volatility
+        # ------------------------------------------------
+        st.subheader("📈 SKU-Wise Demand Pattern, Cadence & Volatility")
+
+        if not valid_demand_orders.empty:
+            st.markdown(
+                f"Evaluates SKU demand frequency, daily peaks, customer breadth, and Syntetos-Boylan demand classification (`Smooth`, `Erratic`, `Intermittent`, `Lumpy`) across the **{total_calendar_days}-day** order window (`{min_o_date.strftime('%Y-%m-%d')}` to `{max_o_date.strftime('%Y-%m-%d')}`)."
+            )
+
+            s_base = valid_demand_orders.groupby("Item Name", as_index=False).agg(
+                Unique_SOs=("SO Number", "nunique"),
+                Order_Lines=("Line_ID", "count"),
+                Active_Order_Days=("Order Date", "nunique"),
+                Distinct_Customers=("Party Name", "nunique"),
+                Total_Ordered_Qty=("Ordered Qty", "sum"),
+                Total_Dispatched_Qty=("Dispatched Qty", "sum"),
+                Total_Pending_Qty=("Pending Qty", "sum"),
+                First_Order_Date=("Order Date", "min"),
+                Last_Order_Date=("Order Date", "max")
+            )
+
+            s_daily = valid_demand_orders.groupby(["Item Name", "Order Date"], as_index=False).agg(
+                Daily_Qty=("Ordered Qty", "sum"),
+                Daily_Lines=("Line_ID", "count"),
+                Daily_SOs=("SO Number", "nunique")
+            )
+            s_daily_stats = s_daily.groupby("Item Name", as_index=False).agg(
+                Max_Daily_Qty=("Daily_Qty", "max"),
+                Avg_Qty_Active_Day=("Daily_Qty", "mean"),
+                Std_Daily_Qty=("Daily_Qty", "std"),
+                Max_Daily_Lines=("Daily_Lines", "max"),
+                Avg_Lines_Active_Day=("Daily_Lines", "mean")
+            )
+
+            sku_demand_df = s_base.merge(s_daily_stats, on="Item Name", how="left")
+            sku_demand_df["Avg_Daily_Qty (Calendar)"] = (sku_demand_df["Total_Ordered_Qty"] / total_calendar_days).round(1)
+            sku_demand_df["Avg_Qty_Active_Day"] = sku_demand_df["Avg_Qty_Active_Day"].round(1)
+            sku_demand_df["Avg_Daily_Lines (Calendar)"] = (sku_demand_df["Order_Lines"] / total_calendar_days).round(2)
+            sku_demand_df["Avg_Qty_Per_Line"] = (sku_demand_df["Total_Ordered_Qty"] / sku_demand_df["Order_Lines"]).round(1)
+            sku_demand_df["Avg_Qty_Per_SO"] = (sku_demand_df["Total_Ordered_Qty"] / sku_demand_df["Unique_SOs"]).round(1)
+            sku_demand_df["Order_Interval_Days (ADI)"] = (total_calendar_days / sku_demand_df["Active_Order_Days"]).round(1)
+            sku_demand_df["Demand_CV (Volatility)"] = np.where(
+                sku_demand_df["Avg_Qty_Active_Day"] > 0,
+                (sku_demand_df["Std_Daily_Qty"].fillna(0) / sku_demand_df["Avg_Qty_Active_Day"]).round(2),
+                0.0
+            )
+            cv_sq = sku_demand_df["Demand_CV (Volatility)"] ** 2
+            adi_val = sku_demand_df["Order_Interval_Days (ADI)"]
+
+            # Syntetos-Boylan Demand Classification (adapted for daily order window)
+            sku_demand_df["Demand_Class"] = np.where(
+                (adi_val <= 5.0) & (cv_sq < 0.49),
+                "Smooth (Steady Runner)",
+                np.where(
+                    (adi_val <= 5.0) & (cv_sq >= 0.49),
+                    "Erratic (High Volume Swings)",
+                    np.where(
+                        (adi_val > 5.0) & (cv_sq < 0.49),
+                        "Intermittent (Sporadic Steady)",
+                        "Lumpy (Sporadic & Spiky)"
+                    )
+                )
+            )
+
+            sku_demand_df = sku_demand_df.sort_values(by=["Total_Ordered_Qty", "Active_Order_Days"], ascending=[False, False])
+
+            # Summary badges by Demand Class
+            class_counts = sku_demand_df["Demand_Class"].value_counts()
+            dc1, dc2, dc3, dc4 = st.columns(4)
+            dc1.metric("Smooth (Steady Runners)", f"{class_counts.get('Smooth (Steady Runner)', 0):,} SKUs")
+            dc2.metric("Erratic (High Swings)", f"{class_counts.get('Erratic (High Volume Swings)', 0):,} SKUs")
+            dc3.metric("Intermittent (Sporadic Steady)", f"{class_counts.get('Intermittent (Sporadic Steady)', 0):,} SKUs")
+            dc4.metric("Lumpy (Sporadic & Spiky)", f"{class_counts.get('Lumpy (Sporadic & Spiky)', 0):,} SKUs")
+
+            selected_demand_class = st.selectbox(
+                "Filter SKU Demand Table by Demand Classification",
+                ["All Demand Classes"] + sorted(sku_demand_df["Demand_Class"].unique().tolist()),
+                key="sku_demand_class_filter"
+            )
+
+            sku_demand_filtered = (
+                sku_demand_df[sku_demand_df["Demand_Class"] == selected_demand_class]
+                if selected_demand_class != "All Demand Classes"
+                else sku_demand_df
+            )
+
+            sku_demand_table_show = sku_demand_filtered[[
+                "Item Name", "Demand_Class", "Unique_SOs", "Order_Lines", "Active_Order_Days",
+                "Distinct_Customers", "Total_Ordered_Qty", "Avg_Daily_Qty (Calendar)",
+                "Avg_Qty_Active_Day", "Max_Daily_Qty", "Avg_Qty_Per_Line", "Avg_Qty_Per_SO",
+                "Order_Interval_Days (ADI)", "Demand_CV (Volatility)"
+            ]].copy()
+
+            st.dataframe(sku_demand_table_show, use_container_width=True, hide_index=True)
+
+            # SKU-Specific Daily Order Pattern Drilldown Chart
+            col_sdp1, col_sdp2 = st.columns([1.6, 1.4])
+            with col_sdp1:
+                sku_drill_pool = sku_demand_filtered["Item Name"].tolist() if not sku_demand_filtered.empty else sku_demand_df["Item Name"].tolist()
+                selected_demand_sku = st.selectbox(
+                    "Inspect Daily Demand Pattern for SKU",
+                    sku_drill_pool,
+                    key="demand_pattern_sku_selector"
+                )
+            with col_sdp2:
+                sku_demand_chart_metric = st.radio(
+                    "Daily SKU Metric to Plot",
+                    ["Ordered Quantity (Units)", "Order Lines Count"],
+                    horizontal=True,
+                    key="sku_demand_pattern_metric_radio"
+                )
+
+            s_sub_daily = s_daily[s_daily["Item Name"] == selected_demand_sku].copy()
+            full_cal_sku = pd.DataFrame({"Order Date": pd.date_range(start=min_o_date, end=max_o_date, freq="D")})
+            s_timeline = full_cal_sku.merge(s_sub_daily, on="Order Date", how="left").fillna(0)
+            s_timeline["Date_Str"] = s_timeline["Order Date"].dt.strftime("%Y-%m-%d")
+
+            sy_col = "Daily_Qty" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Daily_Lines"
+            sy_label = "Ordered Units" if sku_demand_chart_metric == "Ordered Quantity (Units)" else "Order Lines"
+            s_active_avg_val = s_sub_daily[sy_col].mean() if not s_sub_daily.empty else 0.0
+
+            fig_sdp = go.Figure()
+            fig_sdp.add_trace(go.Bar(
+                x=s_timeline["Date_Str"],
+                y=s_timeline[sy_col],
+                name=sy_label,
+                marker_color="#3399ff",
+                hovertemplate=f"<b>Date:</b> %{{x}}<br><b>{sy_label}:</b> %{{y:,.0f}}<extra></extra>"
+            ))
+            if s_active_avg_val > 0:
+                fig_sdp.add_hline(
+                    y=s_active_avg_val,
+                    line_width=2,
+                    line_dash="dash",
+                    line_color="#ff9f1c",
+                    annotation_text=f"Active-Day Avg: {s_active_avg_val:,.1f}",
+                    annotation_position="top right",
+                    annotation_font_color="#ff9f1c"
+                )
+            fig_sdp = style_plotly_fig(fig_sdp, height=440)
+            fig_sdp.update_layout(
+                title=f"Daily SKU Demand Pattern — {selected_demand_sku}",
+                xaxis_title="Order Date",
+                yaxis_title=sy_label,
+                xaxis=dict(
+                    type="category",
+                    categoryorder="category ascending",
+                    tickangle=-45,
+                    automargin=True
+                ),
+                showlegend=False,
+                margin=dict(l=20, r=20, t=70, b=90)
+            )
+            st.plotly_chart(fig_sdp, use_container_width=True)
 
         st.divider()
 
@@ -1813,6 +2156,7 @@ if uploaded_file is not None:
             sku_summary.to_excel(writer, index=False, sheet_name="Order_Book_by_SKU")
             if not valid_demand_orders.empty:
                 demand_table_show.to_excel(writer, index=False, sheet_name="Party_Demand_Patterns")
+                sku_demand_df.drop(columns=["Std_Daily_Qty"]).to_excel(writer, index=False, sheet_name="SKU_Demand_Patterns")
             df_orders.drop(columns=["Line_ID"]).to_excel(writer, index=False, sheet_name="Order_Level_Summary")
             df_orders[df_orders["Report Section"] == "Sales Orders Outstanding"].drop(columns=["Line_ID"]).to_excel(
                 writer, index=False, sheet_name="Sales_Orders_Outstanding"

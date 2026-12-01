@@ -525,7 +525,6 @@ if uploaded_file is not None:
                 f"Tracks fully cleared sales orders from `Sales Orders Cleared`, measuring cycle time from **Order Date** to **Final Dispatch Date** against your **{int(target_dispatch_days)}-day Target Dispatch SLA**."
             )
         with col_sla_hdr2:
-            # Inline quick-adjust synced with sidebar SLA
             inline_target = st.number_input(
                 "Target Dispatch Window (Days)",
                 min_value=0,
@@ -569,72 +568,85 @@ if uploaded_file is not None:
                 f"{on_time_lines:,} / {total_eval_lines:,} lines" if total_eval_lines > 0 else None
             )
 
-            col_cl1, col_cl2 = st.columns(2)
-            with col_cl1:
-                if not valid_sla_orders.empty:
-                    fig_ct = go.Figure(data=[
-                        go.Histogram(
-                            x=valid_sla_orders["Days to Complete Delivery"],
-                            nbinsx=20,
-                            marker_color="rgba(0, 204, 150, 0.8)",
-                            marker_line=dict(color="#00cc96", width=1.5),
-                            name="Cleared Orders"
-                        )
-                    ])
-                    fig_ct.add_vline(
-                        x=int(target_dispatch_days),
-                        line_width=2,
-                        line_dash="dash",
-                        line_color="#ff9f1c",
-                        annotation_text=f"Target: {int(target_dispatch_days)}d",
-                        annotation_position="top right",
-                        annotation_font_color="#ff9f1c"
+            # Row 1: Order-to-Clearance Cycle Time Distribution (Full Width)
+            if not valid_sla_orders.empty:
+                fig_ct = go.Figure(data=[
+                    go.Histogram(
+                        x=valid_sla_orders["Days to Complete Delivery"],
+                        nbinsx=20,
+                        marker_color="rgba(0, 204, 150, 0.8)",
+                        marker_line=dict(color="#00cc96", width=1.5),
+                        name="Cleared Orders"
                     )
-                    fig_ct.update_layout(
-                        title=f"Order-to-Clearance Cycle Time vs. {int(target_dispatch_days)}-Day Target",
-                        xaxis_title="Days from Order Date to Final Clearance",
-                        yaxis_title="Number of Cleared Order Lines"
-                    )
-                    fig_ct = style_plotly_fig(fig_ct, height=480)
-                    st.plotly_chart(fig_ct, use_container_width=True)
+                ])
+                fig_ct.add_vline(
+                    x=int(target_dispatch_days),
+                    line_width=2,
+                    line_dash="dash",
+                    line_color="#ff9f1c",
+                    annotation_text=f"Target: {int(target_dispatch_days)}d",
+                    annotation_position="top right",
+                    annotation_font_color="#ff9f1c"
+                )
+                fig_ct = style_plotly_fig(fig_ct, height=460)
+                fig_ct.update_layout(
+                    title=f"Order-to-Clearance Cycle Time vs. {int(target_dispatch_days)}-Day Target",
+                    xaxis_title="Days from Order Date to Final Clearance",
+                    yaxis_title="Number of Cleared Order Lines",
+                    margin=dict(l=20, r=20, t=70, b=60)
+                )
+                st.plotly_chart(fig_ct, use_container_width=True)
 
-            with col_cl2:
-                valid_cd = completed_only.dropna(subset=["Latest Dispatch Date"]).copy()
-                if not valid_cd.empty:
-                    valid_cd["Clear_Date_Str"] = valid_cd["Latest Dispatch Date"].dt.strftime("%Y-%m-%d")
-                    valid_cd["SLA_Bucket"] = np.where(
-                        valid_cd["Days to Complete Delivery"] <= int(target_dispatch_days),
-                        f"On-Time (≤ {int(target_dispatch_days)}d)",
-                        f"Late (> {int(target_dispatch_days)}d)"
-                    )
-                    daily_cleared = (
-                        valid_cd.groupby(["Clear_Date_Str", "SLA_Bucket"], as_index=False)
-                        .agg(Cleared_Units=("Dispatched Qty", "sum"))
-                        .sort_values("Clear_Date_Str")
-                    )
-                    fig_cd = go.Figure()
-                    for bucket_name, b_color in [
-                        (f"On-Time (≤ {int(target_dispatch_days)}d)", "#00cc96"),
-                        (f"Late (> {int(target_dispatch_days)}d)", "#ff595e")
-                    ]:
-                        sub_cd = daily_cleared[daily_cleared["SLA_Bucket"] == bucket_name]
-                        if not sub_cd.empty:
-                            fig_cd.add_trace(go.Bar(
-                                x=sub_cd["Clear_Date_Str"],
-                                y=sub_cd["Cleared_Units"],
-                                name=bucket_name,
-                                marker_color=b_color,
-                                hovertemplate=f"<b>Clearance Date:</b> %{{x}}<br><b>Status:</b> {bucket_name}<br><b>Cleared Units:</b> %{{y:,.0f}}<extra></extra>"
-                            ))
-                    fig_cd.update_layout(
-                        barmode="stack",
-                        title="Cleared Units Completed by Final Dispatch Date (On-Time vs. Late)",
-                        xaxis_title="Final Clearance Date",
-                        yaxis_title="Cleared Units",
-                        xaxis=dict(type="category")
-                    )
-                    fig_cd = style_plotly_fig(fig_cd, height=480)
-                    st.plotly_chart(fig_cd, use_container_width=True)
+            # Row 2: Cleared Units Completed by Final Dispatch Date (Full Width)
+            valid_cd = completed_only.dropna(subset=["Latest Dispatch Date"]).copy()
+            if not valid_cd.empty:
+                valid_cd["Clear_Date_Str"] = valid_cd["Latest Dispatch Date"].dt.strftime("%Y-%m-%d")
+                valid_cd["SLA_Bucket"] = np.where(
+                    valid_cd["Days to Complete Delivery"] <= int(target_dispatch_days),
+                    f"On-Time (≤ {int(target_dispatch_days)}d)",
+                    f"Late (> {int(target_dispatch_days)}d)"
+                )
+                daily_cleared = (
+                    valid_cd.groupby(["Clear_Date_Str", "SLA_Bucket"], as_index=False)
+                    .agg(Cleared_Units=("Dispatched Qty", "sum"))
+                    .sort_values("Clear_Date_Str")
+                )
+                fig_cd = go.Figure()
+                for bucket_name, b_color in [
+                    (f"On-Time (≤ {int(target_dispatch_days)}d)", "#00cc96"),
+                    (f"Late (> {int(target_dispatch_days)}d)", "#ff595e")
+                ]:
+                    sub_cd = daily_cleared[daily_cleared["SLA_Bucket"] == bucket_name]
+                    if not sub_cd.empty:
+                        fig_cd.add_trace(go.Bar(
+                            x=sub_cd["Clear_Date_Str"],
+                            y=sub_cd["Cleared_Units"],
+                            name=bucket_name,
+                            marker_color=b_color,
+                            hovertemplate=f"<b>Clearance Date:</b> %{{x}}<br><b>Status:</b> {bucket_name}<br><b>Cleared Units:</b> %{{y:,.0f}}<extra></extra>"
+                        ))
+                fig_cd = style_plotly_fig(fig_cd, height=500)
+                fig_cd.update_layout(
+                    barmode="stack",
+                    title="Cleared Units Completed by Final Dispatch Date (On-Time vs. Late)",
+                    xaxis_title="Final Clearance Date",
+                    yaxis_title="Cleared Units",
+                    xaxis=dict(
+                        type="category",
+                        categoryorder="category ascending",
+                        tickangle=-45,
+                        automargin=True
+                    ),
+                    legend=dict(
+                        orientation="h",
+                        yanchor="bottom",
+                        y=1.02,
+                        xanchor="right",
+                        x=1.0
+                    ),
+                    margin=dict(l=20, r=20, t=80, b=90)
+                )
+                st.plotly_chart(fig_cd, use_container_width=True)
 
             with st.expander("View Sales Orders Cleared Register", expanded=False):
                 cleared_disp = cleared_orders[[
@@ -758,14 +770,27 @@ if uploaded_file is not None:
             if selected_aging_sku != "All SKUs":
                 filter_tags.append(selected_aging_sku)
             filter_suffix = f" — {' | '.join(filter_tags)}" if filter_tags else ""
+            fig_aging = style_plotly_fig(fig_aging, height=620)
             fig_aging.update_layout(
                 barmode="stack",
                 title=f"Daily Open Pending Quantity by Order Age ({window_title_tag}){filter_suffix}",
                 xaxis_title="Calendar Date",
                 yaxis_title="Open Pending Quantity (Units)",
-                xaxis=dict(type="category")
+                xaxis=dict(
+                    type="category",
+                    categoryorder="category ascending",
+                    tickangle=-45,
+                    automargin=True
+                ),
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.02,
+                    xanchor="right",
+                    x=1.0
+                ),
+                margin=dict(l=20, r=20, t=80, b=90)
             )
-            fig_aging = style_plotly_fig(fig_aging, height=620)
             st.plotly_chart(fig_aging, use_container_width=True)
 
             with st.expander("View Daily Pending Aging Breakdown Table"):
@@ -925,14 +950,21 @@ if uploaded_file is not None:
                         hovertemplate=f"<b>Customer:</b> {cust}<br><b>Payment Due Date:</b> %{{x}}<br><b>{metric}:</b> %{{y:,.0f}}<extra></extra>"
                     ))
 
+            fig_c = style_plotly_fig(fig_c, height=680)
             fig_c.update_layout(
                 barmode="stack",
                 title=f"{metric} Due on Each Payment Due Date (Stacked by Customer)",
                 xaxis_title="Payment Due Date",
                 yaxis_title=metric,
-                xaxis=dict(type="category")
+                xaxis=dict(
+                    type="category",
+                    categoryorder="category ascending",
+                    tickangle=-45,
+                    automargin=True
+                ),
+                margin=dict(l=20, r=20, t=60, b=160)
             )
-            return style_plotly_fig(fig_c, height=680)
+            return fig_c
 
         if date_axis_choice == "PO Date (by SKU) & Payment Due Date (by Customer)":
             po_grouped = (
@@ -955,14 +987,20 @@ if uploaded_file is not None:
                         hovertemplate=f"<b>SKU:</b> {sku}<br><b>PO Date:</b> %{{x}}<br><b>{qty_metric}:</b> %{{y:,.0f}}<extra></extra>"
                     ))
 
+            fig_po = style_plotly_fig(fig_po, height=680)
             fig_po.update_layout(
                 barmode="stack",
                 title=f"{qty_metric} Placed on Each PO / Order Date (Stacked by SKU)",
                 xaxis_title="PO / Order Date",
                 yaxis_title=qty_metric,
-                xaxis=dict(type="category")
+                xaxis=dict(
+                    type="category",
+                    categoryorder="category ascending",
+                    tickangle=-45,
+                    automargin=True
+                ),
+                margin=dict(l=20, r=20, t=60, b=160)
             )
-            fig_po = style_plotly_fig(fig_po, height=680)
             st.plotly_chart(fig_po, use_container_width=True)
 
             st.markdown(f"**Payment Due Schedule ({qty_metric} Stacked by Customer Name)**")
@@ -986,7 +1024,7 @@ if uploaded_file is not None:
         st.divider()
 
         # ------------------------------------------------
-        # Existing Fulfillment & Lead Time Visualizations
+        # Fulfillment & Lead Time Visualizations
         # ------------------------------------------------
         col_chart1, col_chart2 = st.columns(2)
 
@@ -1009,8 +1047,13 @@ if uploaded_file is not None:
                     textposition="auto"
                 )
             ])
-            fig_status.update_layout(title="Order Lines by Fulfillment Status", xaxis_title="Status", yaxis_title="Order Lines")
-            fig_status = style_plotly_fig(fig_status)
+            fig_status = style_plotly_fig(fig_status, height=480)
+            fig_status.update_layout(
+                title="Order Lines by Fulfillment Status",
+                xaxis_title="Status",
+                yaxis_title="Order Lines",
+                margin=dict(l=20, r=20, t=60, b=60)
+            )
             st.plotly_chart(fig_status, use_container_width=True)
 
         with col_chart2:
@@ -1034,8 +1077,13 @@ if uploaded_file is not None:
                     annotation_position="top right",
                     annotation_font_color="#ff9f1c"
                 )
-                fig_lt.update_layout(title="Days Taken for Partial Consignment Dispatches", xaxis_title="Days from Order Date", yaxis_title="Number of Dispatches")
-                fig_lt = style_plotly_fig(fig_lt)
+                fig_lt = style_plotly_fig(fig_lt, height=480)
+                fig_lt.update_layout(
+                    title="Days Taken for Partial Consignment Dispatches",
+                    xaxis_title="Days from Order Date",
+                    yaxis_title="Number of Dispatches",
+                    margin=dict(l=20, r=20, t=60, b=60)
+                )
                 st.plotly_chart(fig_lt, use_container_width=True)
             else:
                 st.info("No partial or complete dispatches recorded in the filtered selection to plot lead times.")

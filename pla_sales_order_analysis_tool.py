@@ -1792,15 +1792,16 @@ if uploaded_file is not None:
                 st.markdown(f"**Customer × Date Order Matrix ({sku_demand_chart_metric})**")
                 st.dataframe(cust_date_matrix, use_container_width=True, hide_index=True)
 
-                # Line-by-Line Chronological Order Log with "Dispatched after threshold days" + Light Red Row Highlight
+                # Line-by-Line Chronological Order Log with Number of Dispatches & Light Red Row Highlight
                 with st.expander(f"View Individual Customer Orders for `{selected_demand_sku}` ({cons_lines} lines)", expanded=True):
                     sku_line_log = sku_orders_detail[[
                         "Date_Str", "Party Name", "SO Number", "PO / Order Ref",
                         "Ordered Qty", "Dispatched Qty", "Late Dispatched Qty", "Pending Qty",
-                        "Dispatched after threshold days", "Report Section", "Status"
+                        "Dispatch Count", "Dispatched after threshold days", "Report Section", "Status"
                     ]].rename(columns={
                         "Date_Str": "Order Date",
-                        "Late Dispatched Qty": f"Late Qty (> {int(target_dispatch_days)}d)"
+                        "Late Dispatched Qty": f"Late Qty (> {int(target_dispatch_days)}d)",
+                        "Dispatch Count": "Number of Dispatches"
                     }).sort_values(by=["Order Date", "Party Name"]).reset_index(drop=True)
 
                     def highlight_threshold_delay(row):
@@ -1859,12 +1860,13 @@ if uploaded_file is not None:
                         matched_order_disp = matched_orders[[
                             "Order Date", "SO Number", "PO / Order Ref", "Party Name", "Item Name",
                             "Ordered Qty", "Dispatched Qty", "Late Dispatched Qty", "Pending Qty",
-                            "Dispatched after threshold days", "Status"
+                            "Dispatch Count", "Dispatched after threshold days", "Status"
                         ]].copy()
                         matched_order_disp["Order Date"] = matched_order_disp["Order Date"].dt.strftime("%Y-%m-%d").fillna("-")
-                        matched_order_disp = matched_order_disp.rename(
-                            columns={"Late Dispatched Qty": f"Late Qty (> {int(target_dispatch_days)}d)"}
-                        )
+                        matched_order_disp = matched_order_disp.rename(columns={
+                            "Late Dispatched Qty": f"Late Qty (> {int(target_dispatch_days)}d)",
+                            "Dispatch Count": "Number of Dispatches"
+                        })
                         st.dataframe(
                             matched_order_disp.style.apply(highlight_threshold_delay, axis=1),
                             use_container_width=True,

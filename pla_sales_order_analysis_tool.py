@@ -1815,12 +1815,12 @@ if uploaded_file is not None:
                 # PO / SO Dispatch Details Lookup Table
                 # ------------------------------------------------
                 st.markdown("#### 🔍 PO / SO Dispatch Details Lookup")
-                col_lkp1, col_lkp2 = st.columns([1.4, 1.6])
+                col_lkp1, col_lkp2, col_lkp3 = st.columns([1.3, 1.4, 0.9])
                 with col_lkp1:
                     po_so_text_query = st.text_input(
                         "Enter PO / Order Ref or SO Number (partial or exact)",
                         value="",
-                        placeholder="e.g., SO/956/26-27 or POP/00594",
+                        placeholder="e.g., SO/940/26-27 or POP/00594",
                         key="po_so_dispatch_lookup_text"
                     ).strip()
                 with col_lkp2:
@@ -1831,6 +1831,13 @@ if uploaded_file is not None:
                         "Or Pick an SO Number from Selected SKU",
                         sku_so_options,
                         key="po_so_dispatch_lookup_dropdown"
+                    )
+                with col_lkp3:
+                    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                    filter_selected_sku_only = st.checkbox(
+                        f"Selected SKU only ({selected_demand_sku[:22]}...)" if len(selected_demand_sku) > 22 else f"Selected SKU only ({selected_demand_sku})",
+                        value=True,
+                        key="po_so_lookup_selected_sku_only"
                     )
 
                 lookup_token = po_so_text_query if po_so_text_query != "" else (
@@ -1843,8 +1850,12 @@ if uploaded_file is not None:
                         | filtered_orders["PO / Order Ref"].astype(str).str.contains(lookup_token, case=False, na=False, regex=False)
                     ].copy()
 
+                    if filter_selected_sku_only:
+                        matched_orders = matched_orders[matched_orders["Item Name"] == selected_demand_sku].copy()
+
                     if not matched_orders.empty:
-                        st.markdown(f"**Matched Order Line(s) for `{lookup_token}` ({len(matched_orders)} line(s))**")
+                        scope_note = f" — `{selected_demand_sku}` only" if filter_selected_sku_only else " — All SKUs on Order"
+                        st.markdown(f"**Matched Order Line(s) for `{lookup_token}` ({len(matched_orders)} line(s){scope_note})**")
                         matched_order_disp = matched_orders[[
                             "Order Date", "SO Number", "PO / Order Ref", "Party Name", "Item Name",
                             "Ordered Qty", "Dispatched Qty", "Late Dispatched Qty", "Pending Qty",
@@ -1881,7 +1892,7 @@ if uploaded_file is not None:
                             for dcol in ["Order Date", "Dispatch Date"]:
                                 disp_lookup_table[dcol] = disp_lookup_table[dcol].dt.strftime("%Y-%m-%d").fillna("-")
 
-                            st.markdown(f"**Invoice / Consignment Dispatch Tranches for `{lookup_token}`**")
+                            st.markdown(f"**Invoice / Consignment Dispatch Tranches for `{lookup_token}` ({len(disp_lookup_table)} tranche(s){scope_note})**")
                             st.dataframe(
                                 disp_lookup_table.style.apply(highlight_threshold_delay, axis=1),
                                 use_container_width=True,
@@ -1890,7 +1901,10 @@ if uploaded_file is not None:
                         else:
                             st.info(f"No GST Sales dispatch tranches recorded yet for `{lookup_token}` (0% dispatched / pending).")
                     else:
-                        st.warning(f"No Sales Order or PO matching `{lookup_token}` found in the current order book.")
+                        st.warning(
+                            f"No Sales Order or PO matching `{lookup_token}` found"
+                            + (f" for `{selected_demand_sku}` (uncheck **Selected SKU only** to search all items)." if filter_selected_sku_only else " in the current order book.")
+                        )
 
         st.divider()
 

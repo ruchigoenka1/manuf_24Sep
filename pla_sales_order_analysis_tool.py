@@ -420,7 +420,7 @@ if uploaded_file is not None:
         # ------------------------------------------------
         # Sidebar Filters & Target Dispatch SLA Input
         # ------------------------------------------------
-        st.sidebar.header("Dispatch SLA & Filters")
+        st.sidebar.header("Dispatch SLA & Global Filters")
 
         target_dispatch_days = st.sidebar.number_input(
             "Target Dispatch Days (SLA from Order Date)",
@@ -465,7 +465,7 @@ if uploaded_file is not None:
         items = ["All Items"] + sorted(df_orders["Item Name"].unique().tolist())
         selected_item = st.sidebar.selectbox("Item / SKU", items)
 
-        # Apply Filters
+        # Apply Global Filters
         filtered_orders = df_orders.copy()
         if selected_section != "All Sections":
             filtered_orders = filtered_orders[filtered_orders["Report Section"] == selected_section]
@@ -519,12 +519,13 @@ if uploaded_file is not None:
         # ------------------------------------------------
         st.subheader("✅ Sales Orders Cleared (Completed Orders)")
 
-        col_sla_hdr1, col_sla_hdr2 = st.columns([2.2, 1.0])
-        with col_sla_hdr1:
-            st.markdown(
-                f"Tracks fully cleared sales orders from `Sales Orders Cleared`, measuring cycle time from **Order Date** to **Final Dispatch Date** against your **{int(target_dispatch_days)}-day Target Dispatch SLA**."
-            )
-        with col_sla_hdr2:
+        base_cleared_orders = filtered_orders[
+            (filtered_orders["Report Section"] == "Sales Orders Cleared") | (filtered_orders["Status"] == "Completed")
+        ].copy()
+
+        # Section-level controls: Target Dispatch Days, Party Filter, SKU Filter
+        col_cl_ctrl1, col_cl_ctrl2, col_cl_ctrl3 = st.columns([1.0, 1.5, 1.5])
+        with col_cl_ctrl1:
             inline_target = st.number_input(
                 "Target Dispatch Window (Days)",
                 min_value=0,
@@ -541,18 +542,49 @@ if uploaded_file is not None:
                     np.where(filtered_orders["Days to Complete Delivery"] <= int(target_dispatch_days), "On-Time", "Late"),
                     np.where(filtered_orders["Status"] == "Short-Closed / Cancelled", "-", "Pending")
                 )
+                base_cleared_orders["Target Dispatch Date"] = base_cleared_orders["Order Date"] + pd.to_timedelta(int(target_dispatch_days), unit="D")
+                base_cleared_orders["Dispatch SLA Status"] = np.where(
+                    base_cleared_orders["Status"] == "Completed",
+                    np.where(base_cleared_orders["Days to Complete Delivery"] <= int(target_dispatch_days), "On-Time", "Late"),
+                    np.where(base_cleared_orders["Status"] == "Short-Closed / Cancelled", "-", "Pending")
+                )
 
-        cleared_orders = filtered_orders[
-            (filtered_orders["Report Section"] == "Sales Orders Cleared") | (filtered_orders["Status"] == "Completed")
-        ].copy()
+        with col_cl_ctrl2:
+            cleared_parties = ["All Parties"] + sorted(base_cleared_orders["Party Name"].unique().tolist())
+            selected_cleared_party = st.selectbox(
+                "Filter Cleared Orders by Party",
+                cleared_parties,
+                key="cleared_section_party_filter"
+            )
+
+        with col_cl_ctrl3:
+            sku_pool_for_cleared = (
+                base_cleared_orders[base_cleared_orders["Party Name"] == selected_cleared_party]
+                if selected_cleared_party != "All Parties"
+                else base_cleared_orders
+            )
+            cleared_skus = ["All SKUs"] + sorted(sku_pool_for_cleared["Item Name"].unique().tolist())
+            selected_cleared_sku = st.selectbox(
+                "Filter Cleared Orders by SKU",
+                cleared_skus,
+                key="cleared_section_sku_filter"
+            )
+
+        # Apply Section-Level Cleared Filters
+        cleared_orders = base_cleared_orders.copy()
+        if selected_cleared_party != "All Parties":
+            cleared_orders = cleared_orders[cleared_orders["Party Name"] == selected_cleared_party]
+        if selected_cleared_sku != "All SKUs":
+            cleared_orders = cleared_orders[cleared_orders["Item Name"] == selected_cleared_sku]
 
         if not cleared_orders.empty:
-            completed_only = cleared_orders[cleared_orders["Status"] == "Completed"]
+            completed_only = cleared_orders[cleared_orders["Status"] == "Completed"].copy()
             short_closed_count = (cleared_orders["Status"] == "Short-Closed / Cancelled").sum()
             cleared_units = completed_only["Dispatched Qty"].sum()
+            avg_cleared_cycle = completed_only["Days to Complete Delivery"].mean()
             median_days_complete = completed_only["Days to Complete Delivery"].median()
 
-            valid_sla_orders = completed_only.dropna(subset=["Days to Complete Delivery"])
+            valid_sla_orders = completed_only.dropna(subset=["Days to Complete Delivery"]).copy()
             on_time_lines = (valid_sla_orders["Days to Complete Delivery"] <= int(target_dispatch_days)).sum()
             total_eval_lines = len(valid_sla_orders)
             on_time_pct = (on_time_lines / total_eval_lines * 100) if total_eval_lines > 0 else np.nan
@@ -560,7 +592,7 @@ if uploaded_file is not None:
             c1, c2, c3, c4, c5 = st.columns(5)
             c1.metric("Cleared Order Lines", f"{len(completed_only):,}", f"{short_closed_count} short-closed" if short_closed_count > 0 else "100% fulfilled")
             c2.metric("Cleared Units Dispatched", f"{int(cleared_units):,}")
-            c3.metric("Avg Cycle Time (Order → Clear)", f"{round(avg_days_complete, 1)} d" if pd.notna(avg_days_complete) else "N/A")
+            c3.metric("Avg Cycle Time (Order → Clear)", f"{round(avg_cleared_cycle, 1)} d" if pd.notna(avg_cleared_cycle) else "N/A")
             c4.metric("Median Cycle Time", f"{round(median_days_complete, 1)} d" if pd.notna(median_days_complete) else "N/A")
             c5.metric(
                 f"On-Time Clearance (≤ {int(target_dispatch_days)}d)",
@@ -588,7 +620,7 @@ if uploaded_file is not None:
                     annotation_position="top right",
                     annotation_font_color="#ff9f1c"
                 )
-                fig_ct = style_plotly_fig(fig_ct, height=460)
+                fig_ct = style_plotly_fig(fig_ct, height=440)
                 fig_ct.update_layout(
                     title=f"Order-to-Clearance Cycle Time vs. {int(target_dispatch_days)}-Day Target",
                     xaxis_title="Days from Order Date to Final Clearance",
@@ -625,7 +657,7 @@ if uploaded_file is not None:
                             marker_color=b_color,
                             hovertemplate=f"<b>Clearance Date:</b> %{{x}}<br><b>Status:</b> {bucket_name}<br><b>Cleared Units:</b> %{{y:,.0f}}<extra></extra>"
                         ))
-                fig_cd = style_plotly_fig(fig_cd, height=500)
+                fig_cd = style_plotly_fig(fig_cd, height=480)
                 fig_cd.update_layout(
                     barmode="stack",
                     title="Cleared Units Completed by Final Dispatch Date (On-Time vs. Late)",
@@ -647,6 +679,240 @@ if uploaded_file is not None:
                     margin=dict(l=20, r=20, t=80, b=90)
                 )
                 st.plotly_chart(fig_cd, use_container_width=True)
+
+            # Row 3: Candle / Box-Whisker Graph of Clearance Days by SKU
+            st.markdown("#### 🕯️ Clearance Days Distribution by SKU (Min / Q1 / Median / Q3 / Max)")
+            if not valid_sla_orders.empty:
+                sku_candle_stats = (
+                    valid_sla_orders.groupby("Item Name", as_index=False)
+                    .agg(
+                        Order_Count=("Days to Complete Delivery", "count"),
+                        Median_Days=("Days to Complete Delivery", "median"),
+                        Mean_Days=("Days to Complete Delivery", "mean"),
+                        Min_Days=("Days to Complete Delivery", "min"),
+                        Max_Days=("Days to Complete Delivery", "max")
+                    )
+                )
+
+                col_cdl1, col_cdl2 = st.columns([1.2, 1.8])
+                with col_cdl1:
+                    candle_limit = st.selectbox(
+                        "SKUs in Candle Chart",
+                        ["Top 25 SKUs", "Top 50 SKUs", "All SKUs"],
+                        index=0,
+                        key="cleared_candle_sku_limit"
+                    )
+                with col_cdl2:
+                    candle_sort = st.radio(
+                        "Sort SKUs By",
+                        ["Cleared Order Count", "Median Cycle Days (Slowest First)", "Max Cycle Days (Slowest First)"],
+                        horizontal=True,
+                        key="cleared_candle_sku_sort"
+                    )
+
+                if candle_sort == "Cleared Order Count":
+                    sku_candle_stats = sku_candle_stats.sort_values(by=["Order_Count", "Median_Days"], ascending=[False, False])
+                elif candle_sort == "Median Cycle Days (Slowest First)":
+                    sku_candle_stats = sku_candle_stats.sort_values(by=["Median_Days", "Max_Days"], ascending=[False, False])
+                else:
+                    sku_candle_stats = sku_candle_stats.sort_values(by=["Max_Days", "Median_Days"], ascending=[False, False])
+
+                if candle_limit == "Top 25 SKUs":
+                    candle_sku_order = sku_candle_stats.head(25)["Item Name"].tolist()
+                elif candle_limit == "Top 50 SKUs":
+                    candle_sku_order = sku_candle_stats.head(50)["Item Name"].tolist()
+                else:
+                    candle_sku_order = sku_candle_stats["Item Name"].tolist()
+
+                candle_plot_df = valid_sla_orders[valid_sla_orders["Item Name"].isin(candle_sku_order)].copy()
+
+                fig_candle = go.Figure()
+                fig_candle.add_trace(go.Box(
+                    x=candle_plot_df["Item Name"],
+                    y=candle_plot_df["Days to Complete Delivery"],
+                    name="Clearance Days",
+                    boxpoints="all",
+                    jitter=0.3,
+                    pointpos=0,
+                    marker=dict(color="#3399ff", size=5, opacity=0.7),
+                    line=dict(color="#00cc96", width=1.8),
+                    fillcolor="rgba(0, 204, 150, 0.25)",
+                    boxmean=True
+                ))
+                fig_candle.add_hline(
+                    y=int(target_dispatch_days),
+                    line_width=2,
+                    line_dash="dash",
+                    line_color="#ff9f1c",
+                    annotation_text=f"Target SLA: {int(target_dispatch_days)}d",
+                    annotation_position="top right",
+                    annotation_font_color="#ff9f1c"
+                )
+                fig_candle = style_plotly_fig(fig_candle, height=580)
+                fig_candle.update_layout(
+                    title=f"SKU Clearance Cycle Time Candle Chart — Min, Q1, Median, Mean, Q3 & Max ({candle_limit})",
+                    xaxis_title="SKU / Item Name",
+                    yaxis_title="Days from Order Date to Final Clearance",
+                    xaxis=dict(
+                        type="category",
+                        categoryorder="array",
+                        categoryarray=candle_sku_order,
+                        tickangle=-45,
+                        tickfont=dict(size=10),
+                        automargin=True
+                    ),
+                    showlegend=False,
+                    margin=dict(l=20, r=20, t=70, b=150)
+                )
+                st.plotly_chart(fig_candle, use_container_width=True)
+
+            # ------------------------------------------------
+            # Subsection: SKU-Wise & Party-Wise On-Time Clearance
+            # ------------------------------------------------
+            st.markdown(f"#### 🎯 SKU-Wise & Party-Wise On-Time Clearance (Target ≤ {int(target_dispatch_days)} Days)")
+
+            if not valid_sla_orders.empty:
+                valid_sla_orders["Is_On_Time"] = valid_sla_orders["Days to Complete Delivery"] <= int(target_dispatch_days)
+
+                col_ot_ctrl1, col_ot_ctrl2 = st.columns([1.2, 1.8])
+                with col_ot_ctrl1:
+                    ot_display_limit = st.selectbox(
+                        "Items / Parties to Display in Bar Charts",
+                        ["Top 25 (by Cleared Volume)", "Top 50 (by Cleared Volume)", "All (Scrollable)"],
+                        index=0,
+                        key="ot_breakdown_limit"
+                    )
+                with col_ot_ctrl2:
+                    ot_sort_choice = st.radio(
+                        "Sort On-Time Bars By",
+                        ["On-Time % (Highest First)", "On-Time % (Lowest First — Bottlenecks)", "Total Cleared Orders"],
+                        horizontal=True,
+                        key="ot_breakdown_sort"
+                    )
+
+                def prepare_ot_summary(df_src, group_col):
+                    agg_df = df_src.groupby(group_col, as_index=False).agg(
+                        Total_Cleared_Orders=("Is_On_Time", "count"),
+                        On_Time_Orders=("Is_On_Time", "sum"),
+                        Cleared_Units=("Dispatched Qty", "sum"),
+                        Avg_Cycle_Days=("Days to Complete Delivery", "mean"),
+                        Median_Cycle_Days=("Days to Complete Delivery", "median")
+                    )
+                    agg_df["Late_Orders"] = agg_df["Total_Cleared_Orders"] - agg_df["On_Time_Orders"]
+                    agg_df["On_Time_%"] = np.round(agg_df["On_Time_Orders"] / agg_df["Total_Cleared_Orders"] * 100, 1)
+                    agg_df["Avg_Cycle_Days"] = agg_df["Avg_Cycle_Days"].round(1)
+                    agg_df["Median_Cycle_Days"] = agg_df["Median_Cycle_Days"].round(1)
+
+                    if ot_display_limit == "Top 25 (by Cleared Volume)":
+                        agg_df = agg_df.sort_values(by=["Total_Cleared_Orders", "Cleared_Units"], ascending=[False, False]).head(25)
+                    elif ot_display_limit == "Top 50 (by Cleared Volume)":
+                        agg_df = agg_df.sort_values(by=["Total_Cleared_Orders", "Cleared_Units"], ascending=[False, False]).head(50)
+
+                    if ot_sort_choice == "On-Time % (Highest First)":
+                        agg_df = agg_df.sort_values(by=["On_Time_%", "Total_Cleared_Orders"], ascending=[False, False])
+                    elif ot_sort_choice == "On-Time % (Lowest First — Bottlenecks)":
+                        agg_df = agg_df.sort_values(by=["On_Time_%", "Total_Cleared_Orders"], ascending=[True, False])
+                    else:
+                        agg_df = agg_df.sort_values(by=["Total_Cleared_Orders", "On_Time_%"], ascending=[False, False])
+
+                    return agg_df
+
+                # 1. SKU-Wise On-Time Clearance Bar Graph
+                sku_ot_df = prepare_ot_summary(valid_sla_orders, "Item Name")
+                fig_sku_ot = go.Figure()
+                fig_sku_ot.add_trace(go.Bar(
+                    y=sku_ot_df["Item Name"],
+                    x=sku_ot_df["On_Time_%"],
+                    orientation="h",
+                    name=f"On-Time % (≤ {int(target_dispatch_days)}d)",
+                    marker_color="#00cc96",
+                    text=[
+                        f"{pct:.1f}% ({int(ot)}/{int(tot)})"
+                        for pct, ot, tot in zip(sku_ot_df["On_Time_%"], sku_ot_df["On_Time_Orders"], sku_ot_df["Total_Cleared_Orders"])
+                    ],
+                    textposition="outside",
+                    cliponaxis=False,
+                    hovertemplate=(
+                        "<b>SKU:</b> %{y}<br>"
+                        "<b>On-Time Clearance:</b> %{x:.1f}%<br>"
+                        "<b>On-Time / Total Orders:</b> %{customdata[0]} / %{customdata[1]}<br>"
+                        "<b>Avg Cycle Days:</b> %{customdata[2]} d<extra></extra>"
+                    ),
+                    customdata=np.stack([
+                        sku_ot_df["On_Time_Orders"],
+                        sku_ot_df["Total_Cleared_Orders"],
+                        sku_ot_df["Avg_Cycle_Days"]
+                    ], axis=-1)
+                ))
+                sku_ot_height = max(420, len(sku_ot_df) * 26 + 130)
+                fig_sku_ot = style_plotly_fig(fig_sku_ot, height=sku_ot_height)
+                fig_sku_ot.update_layout(
+                    title=f"SKU-Wise On-Time Clearance % (Target ≤ {int(target_dispatch_days)} Days)",
+                    xaxis_title="On-Time Clearance %",
+                    yaxis_title="SKU / Item Name",
+                    xaxis=dict(range=[0, 118]),
+                    yaxis=dict(autorange="reversed", tickfont=dict(size=11)),
+                    showlegend=False,
+                    margin=dict(l=20, r=40, t=70, b=50)
+                )
+                if ot_display_limit == "All (Scrollable)" and len(sku_ot_df) > 30:
+                    with st.container(height=650):
+                        st.plotly_chart(fig_sku_ot, use_container_width=True)
+                else:
+                    st.plotly_chart(fig_sku_ot, use_container_width=True)
+
+                # 2. Party-Wise On-Time Clearance Bar Graph
+                party_ot_df = prepare_ot_summary(valid_sla_orders, "Party Name")
+                fig_party_ot = go.Figure()
+                fig_party_ot.add_trace(go.Bar(
+                    y=party_ot_df["Party Name"],
+                    x=party_ot_df["On_Time_%"],
+                    orientation="h",
+                    name=f"On-Time % (≤ {int(target_dispatch_days)}d)",
+                    marker_color="#3399ff",
+                    text=[
+                        f"{pct:.1f}% ({int(ot)}/{int(tot)})"
+                        for pct, ot, tot in zip(party_ot_df["On_Time_%"], party_ot_df["On_Time_Orders"], party_ot_df["Total_Cleared_Orders"])
+                    ],
+                    textposition="outside",
+                    cliponaxis=False,
+                    hovertemplate=(
+                        "<b>Party:</b> %{y}<br>"
+                        "<b>On-Time Clearance:</b> %{x:.1f}%<br>"
+                        "<b>On-Time / Total Orders:</b> %{customdata[0]} / %{customdata[1]}<br>"
+                        "<b>Avg Cycle Days:</b> %{customdata[2]} d<extra></extra>"
+                    ),
+                    customdata=np.stack([
+                        party_ot_df["On_Time_Orders"],
+                        party_ot_df["Total_Cleared_Orders"],
+                        party_ot_df["Avg_Cycle_Days"]
+                    ], axis=-1)
+                ))
+                party_ot_height = max(420, len(party_ot_df) * 26 + 130)
+                fig_party_ot = style_plotly_fig(fig_party_ot, height=party_ot_height)
+                fig_party_ot.update_layout(
+                    title=f"Party-Wise On-Time Clearance % (Target ≤ {int(target_dispatch_days)} Days)",
+                    xaxis_title="On-Time Clearance %",
+                    yaxis_title="Party Name",
+                    xaxis=dict(range=[0, 118]),
+                    yaxis=dict(autorange="reversed", tickfont=dict(size=11)),
+                    showlegend=False,
+                    margin=dict(l=20, r=40, t=70, b=50)
+                )
+                if ot_display_limit == "All (Scrollable)" and len(party_ot_df) > 30:
+                    with st.container(height=650):
+                        st.plotly_chart(fig_party_ot, use_container_width=True)
+                else:
+                    st.plotly_chart(fig_party_ot, use_container_width=True)
+
+                with st.expander("View SKU-Wise & Party-Wise On-Time Clearance Tables", expanded=False):
+                    t_ot_sku, t_ot_party = st.columns(2)
+                    with t_ot_sku:
+                        st.markdown("**SKU-Wise On-Time Summary**")
+                        st.dataframe(sku_ot_df, use_container_width=True, hide_index=True)
+                    with t_ot_party:
+                        st.markdown("**Party-Wise On-Time Summary**")
+                        st.dataframe(party_ot_df, use_container_width=True, hide_index=True)
 
             with st.expander("View Sales Orders Cleared Register", expanded=False):
                 cleared_disp = cleared_orders[[

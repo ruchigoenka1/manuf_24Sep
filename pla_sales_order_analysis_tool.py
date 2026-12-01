@@ -1673,13 +1673,19 @@ if uploaded_file is not None:
                 )
 
                 date_cols_sorted = sorted(cust_date_matrix.columns.tolist())
-                cust_date_matrix = cust_date_matrix[date_cols_sorted]
-                cust_date_matrix[total_col_label] = cust_date_matrix.sum(axis=1)
-                cust_date_matrix = cust_date_matrix.sort_values(by=total_col_label, ascending=False).reset_index()
+                cust_date_matrix[total_col_label] = cust_date_matrix[date_cols_sorted].sum(axis=1)
+                
+                # Place Total column first, followed by chronological dates
+                ordered_cols = [total_col_label] + date_cols_sorted
+                cust_date_matrix = (
+                    cust_date_matrix[ordered_cols]
+                    .sort_values(by=total_col_label, ascending=False)
+                    .reset_index()
+                )
 
                 # Append Consolidated Bottom Total Row
                 total_row = {"Party Name": "TOTAL (All Customers)"}
-                for c in date_cols_sorted + [total_col_label]:
+                for c in ordered_cols:
                     total_row[c] = cust_date_matrix[c].sum()
                 cust_date_matrix = pd.concat([cust_date_matrix, pd.DataFrame([total_row])], ignore_index=True)
 
